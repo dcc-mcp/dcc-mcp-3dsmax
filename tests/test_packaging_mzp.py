@@ -996,7 +996,7 @@ def test_adapter_has_no_runtime_backfill_lock_and_requires_fixed_public_core():
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     assert not (ROOT / "packaging" / "mzp-runtime.lock.json").exists()
-    assert assembler.resolve_dependency_minimum(ROOT, "dcc-mcp-core") >= "0.20.22"
+    assert assembler.resolve_dependency_minimum(ROOT, "dcc-mcp-core") == "0.22.2"
     assert "typing-extensions" not in project.casefold()
 
 
@@ -1395,7 +1395,7 @@ def test_runtime_and_bootstrap_dependency_range_matches_project_metadata():
                 "python_version": "3.7.9",
                 "host_version": "2022",
                 "core_version": "0.20.21",
-                "server_version": "0.20.22",
+                "server_version": "0.22.2",
             },
             "core_version_too_old",
         ),

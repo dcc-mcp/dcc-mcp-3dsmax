@@ -29,9 +29,6 @@ from .__version__ import __version__ as ADAPTER_VERSION
 DCC_TYPE = "3dsmax"
 COMMAND = "dcc-mcp-3dsmax"
 STARTUP_SCRIPT_NAME = "dcc_mcp_3dsmax_startup.ms"
-# Core 0.20.24 is the first release shipping the native (Rust) Install SOP v1
-# validator -- ``dcc_mcp_core.deployment.validate_install_sop_report`` -- which
-# is what lets this adapter drop the third-party ``jsonschema`` runtime dependency.
 MIN_CORE_VERSION = "0.22.2"
 MAX_CORE_VERSION = "1.0.0"
 MIN_SERVER_VERSION = "0.22.2"
@@ -60,12 +57,7 @@ except ImportError:
         "verify": 40,
         "requires_restart": 50,
     }
-# Core 0.20.41 answers "what goes in a report's ``schema_version``?" itself, so the
-# hand-rolled read is only the fallback for cores that predate it. Import guarded at
-# module scope rather than inside the function: the name does not exist at this
-# adapter's declared floor of 0.20.24, so a static import would break every older core
-# at import time, while an in-function import would leave tests no attribute to
-# substitute and branch coverage would ride on whichever core pip happened to resolve.
+# Keep this import optional so an older Core can still receive a preflight report.
 try:
     from dcc_mcp_core.deployment import install_sop_report_schema_version
 except ImportError:  # Core older than 0.20.41

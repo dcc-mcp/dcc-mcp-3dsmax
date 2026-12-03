@@ -62,8 +62,8 @@ server = dcc_mcp_3dsmax.start_server()
 ## Quick facts
 
 - **Current version:** 0.2.19 <!-- x-release-please-version -->
-- **Core dependency:** `dcc-mcp-core>=0.22.2,<1.0.0`
-- **Server dependency:** `dcc-mcp-server>=0.22.2,<1.0.0`
+- **Core dependency:** `dcc-mcp-core>=0.22.2,<0.23.0`
+- **Server dependency:** `dcc-mcp-server>=0.22.2,<0.23.0`
 - **Python:** 3.7+ (keep py37 syntax valid; `scripts/check_py37_syntax.py` gates it)
 - **3ds Max:** 2017+ with `pymxs`
 - **Skill families:** 16 — full inventory in `docs/BUNDLED_SKILLS.md`
