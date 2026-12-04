@@ -30,35 +30,78 @@ Re-run the generator after changing the catalog.
 
 Choose the connection path that matches your client:
 
-- **Shell or headless agent:** use `dcc-mcp-cli` through the shared gateway.
+- **Shell or headless agent:** use the standard `dccmcp` CLI through the shared gateway.
 - **IDE MCP client:** connect to `http://127.0.0.1:9765/mcp`.
 - **3ds Max setup:** follow [`install.md`](install.md) to install the runtime
   and startup hook.
 
 Prefer typed skills and tools over raw scripts.
 
-### Install and update the CLI
+## Installation
 
-If `dcc-mcp-cli` is missing, obtain user consent before installing the official
-release:
+The standard path is the official `dccmcp` CLI. Install it first, then let it
+install and verify the 3ds Max adapter. `dcc-mcp-cli` remains a compatibility
+alias for existing automation.
+
+### Install the standard CLI
+
+If `dccmcp` is missing, obtain user consent before installing the official
+release from the CLI repository:
 
 ```bash
 # Linux/macOS
-curl -fsSL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.sh | sh
+curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
+cat install-cli.sh
+sh ./install-cli.sh
 
 # Windows PowerShell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.ps1 | iex"
+Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
+Get-Content -Raw .\install-cli.ps1
+& .\install-cli.ps1
 ```
 
 Check for updates, then stage the latest CLI for the next launch:
 
 ```bash
-dcc-mcp-cli update check
-dcc-mcp-cli update apply
+dccmcp update check
+dccmcp update apply
 ```
 
 `update apply` stages the CLI only. It does not update a running
 `dcc-mcp-server`; update that server in its own environment.
+
+### Install the adapter with the CLI
+
+From a shell with the 3ds Max Python interpreter available, install the public
+package and run the adapter lifecycle CLI with explicit host paths. See
+[`install.md`](install.md) for the full Install SOP v1 runbook and flags.
+
+```powershell
+$dccPath = "<3ds Max install directory>"
+$pythonExe = "<3ds Max Python executable>"
+
+python -m pip install --upgrade dcc-mcp-3dsmax
+dcc-mcp-3dsmax install --json --dry-run `
+  --dcc-path $dccPath `
+  --python $pythonExe
+dcc-mcp-3dsmax install --json --yes `
+  --dcc-path $dccPath `
+  --python $pythonExe
+dcc-mcp-3dsmax verify --json `
+  --dcc-path $dccPath `
+  --python $pythonExe
+```
+
+After a successful CLI install, connect agents to
+`http://127.0.0.1:9765/mcp` only when the verification report shows
+`directly_usable=true`.
+
+### Host-side release artifact
+
+The drag-and-drop MZP release artifact remains available for the 3ds Max host
+installation path. It is a host-side supplement, not the standard CLI workflow
+and not a replacement for CLI verification. See [`install.md`](install.md)
+for ownership boundaries and upgrade rules.
 
 ## Features
 
@@ -96,14 +139,8 @@ Follow the Install SOP v1 lifecycle exactly:
 
 The agent reads [`install.md`](install.md), uses the standard lifecycle verbs,
 and preserves the structured receipt. The drag-and-drop MZP remains documented
-as the manual release-artifact path. Repository CI is hermetic and does not
+as the host-side release-artifact path. Repository CI is hermetic and does not
 claim that a licensed 3ds Max host was opened.
-
-## Installation
-
-```bash
-pip install dcc-mcp-3dsmax
-```
 
 ## Quickstart (inside 3ds Max MAXScript Listener)
 
@@ -205,8 +242,8 @@ of disappearing into a generic `PermissionError`.
 
 - 3ds Max 2017 or later (Python 3.x with pymxs support)
 - Python >= 3.7
-- dcc-mcp-core >= 0.20.24
-- dcc-mcp-server >= 0.20.22
+- dcc-mcp-core >= 0.22.2
+- dcc-mcp-server >= 0.22.2
 
 ## License
 
