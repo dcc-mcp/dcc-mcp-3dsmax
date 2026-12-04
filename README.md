@@ -87,7 +87,9 @@ dcc-mcp-3dsmax install --json --dry-run `
 dcc-mcp-3dsmax install --json --yes `
   --dcc-path $dccPath `
   --python $pythonExe
-dcc-mcp-3dsmax verify --json
+dcc-mcp-3dsmax verify --json `
+  --dcc-path $dccPath `
+  --python $pythonExe
 ```
 
 After a successful CLI install, connect agents to
