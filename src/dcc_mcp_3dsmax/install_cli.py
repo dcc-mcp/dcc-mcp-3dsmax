@@ -32,9 +32,9 @@ STARTUP_SCRIPT_NAME = "dcc_mcp_3dsmax_startup.ms"
 # Core 0.20.24 is the first release shipping the native (Rust) Install SOP v1
 # validator -- ``dcc_mcp_core.deployment.validate_install_sop_report`` -- which
 # is what lets this adapter drop the third-party ``jsonschema`` runtime dependency.
-MIN_CORE_VERSION = "0.20.24"
+MIN_CORE_VERSION = "0.22.2"
 MAX_CORE_VERSION = "1.0.0"
-MIN_SERVER_VERSION = "0.20.22"
+MIN_SERVER_VERSION = "0.22.2"
 MAX_SERVER_VERSION = "1.0.0"
 # Last-resort value for the report's own ``schema_version`` field, used only
 # when Core's schema document cannot be read at all. See
