@@ -8,7 +8,8 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Python 3.8 and 3.9 are unavailable on the Ubuntu 26.04 image.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
