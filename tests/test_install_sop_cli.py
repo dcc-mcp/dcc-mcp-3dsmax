@@ -545,7 +545,7 @@ def test_runtime_dependencies_exclude_jsonschema() -> None:
     dependencies = payload["project"]["dependencies"]
 
     assert not [raw for raw in dependencies if "jsonschema" in raw.lower()]
-    assert any(raw.startswith("dcc-mcp-core>=0.20.24") for raw in dependencies)
+    assert any(raw.startswith("dcc-mcp-core>=0.22.2") for raw in dependencies)
 
 
 def test_dry_run_does_not_write_a_hook_receipt_or_install_package(tmp_path, capsys, monkeypatch) -> None:
