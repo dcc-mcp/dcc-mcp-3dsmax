@@ -79,6 +79,9 @@ def start_sidecar_server(
     qt_port = qt_bridge_port()
     pid = os.getpid()
     env = dict(os.environ)
+    app_version = _max_version_label()
+    if app_version and app_version != "unknown":
+        env["DCC_MCP_APP_VERSION"] = app_version
     try:
         from dcc_mcp_core.install_lifecycle import launch_sidecar  # noqa: PLC0415
     except Exception as exc:  # noqa: BLE001
@@ -91,7 +94,7 @@ def start_sidecar_server(
         watch_pid=pid,
         server_bin=str(binary),
         instance_id=instance_id,
-        display_name=display_name or _sidecar_display_name(),
+        display_name=display_name or "3ds Max {} pid {}".format(env.get("DCC_MCP_APP_VERSION") or "unknown", pid),
         adapter_version=__version__,
         discovery_mcp_url=discovery_mcp_url,
         gateway_port=_gateway_port(env),
@@ -308,10 +311,6 @@ def _gateway_name(env: dict) -> str:
     except Exception:  # noqa: BLE001
         hostname = "localhost"
     return "dcc-mcp-gateway@{}".format(hostname or "localhost")
-
-
-def _sidecar_display_name() -> str:
-    return "3ds Max {} pid {}".format(_max_version_label(), os.getpid())
 
 
 def _install_max_integration() -> None:

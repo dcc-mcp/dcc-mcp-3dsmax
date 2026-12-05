@@ -490,7 +490,13 @@ class TestSidecar:
         index = cmd.index(flag)
         return cmd[index + 1]
 
-    def test_sidecar_server_uses_core_lifecycle_launcher(self, tmp_path, monkeypatch, capsys):
+    @pytest.mark.parametrize(
+        ("detected_version", "configured_version", "expected_version"),
+        [("2024", "2023", "2024"), ("unknown", "2023", "2023"), ("unknown", None, None)],
+    )
+    def test_sidecar_server_uses_core_lifecycle_launcher(
+        self, tmp_path, monkeypatch, capsys, detected_version, configured_version, expected_version
+    ):
         """External sidecar mode delegates launch details to dcc-mcp-core."""
         import dcc_mcp_core.install_lifecycle as lifecycle
 
@@ -548,8 +554,14 @@ class TestSidecar:
         monkeypatch.setattr(max_bootstrap, "_server_binary_path", lambda: binary)
         monkeypatch.setattr(max_bootstrap, "qt_bridge_port", lambda: 9876)
         monkeypatch.setattr(max_bootstrap, "_gateway_name", lambda _env: "dcc-mcp-gateway@workstation-01")
+        monkeypatch.setattr(max_bootstrap, "_max_version_label", lambda: detected_version)
+        monkeypatch.setattr(max_bootstrap, "_sidecar_process", None)
+        monkeypatch.setattr(max_bootstrap, "_sidecar_launch_contract", None)
+        if configured_version is None:
+            monkeypatch.delenv("DCC_MCP_APP_VERSION", raising=False)
+        else:
+            monkeypatch.setenv("DCC_MCP_APP_VERSION", configured_version)
         monkeypatch.setattr(lifecycle, "launch_sidecar", fake_launch_sidecar)
-        max_bootstrap._sidecar_process = None
 
         process = max_bootstrap.start_sidecar_server(
             instance_id="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
@@ -561,7 +573,9 @@ class TestSidecar:
         assert captured["watch_pid"] == os.getpid()
         assert captured["server_bin"] == str(binary)
         assert captured["instance_id"] == "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-        assert captured["display_name"].startswith("3ds Max ")
+        assert captured["display_name"] == "3ds Max {} pid {}".format(expected_version or "unknown", os.getpid())
+        assert captured["env"].get("DCC_MCP_APP_VERSION") == expected_version
+        assert os.environ.get("DCC_MCP_APP_VERSION") == configured_version
         assert captured["adapter_version"]
         assert captured["discovery_mcp_url"] == "http://127.0.0.1:8765/mcp"
         assert captured["gateway_name"] == "dcc-mcp-gateway@workstation-01"
