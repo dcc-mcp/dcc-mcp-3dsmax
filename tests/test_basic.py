@@ -1572,7 +1572,7 @@ def test_bootstrap_propagates_menu_install_failure(monkeypatch):
     monkeypatch.setattr(menu, "_shutdown_callback_script", lambda: "shutdown")
 
     with pytest.raises(RuntimeError, match="menu failed"):
-        max_bootstrap.main()
+        max_bootstrap.main(strict_ui=True)
 
 
 def test_bootstrap_propagates_shutdown_callback_failure(monkeypatch):
@@ -1590,4 +1590,75 @@ def test_bootstrap_propagates_shutdown_callback_failure(monkeypatch):
     monkeypatch.setattr(menu, "_shutdown_callback_script", lambda: "shutdown")
 
     with pytest.raises(RuntimeError, match="shutdown failed"):
-        max_bootstrap.main()
+        max_bootstrap.main(strict_ui=True)
+
+
+def test_manual_start_sidecar_bridge_recovers_from_menu_failure(monkeypatch, capsys):
+    import dcc_mcp_3dsmax.dispatcher as dispatcher_mod
+    from dcc_mcp_3dsmax import max_bootstrap, menu
+
+    def _execute(script):
+        if script == "menu":
+            raise RuntimeError("menu failed")
+
+    calls = []
+    fake_pump = types.SimpleNamespace(install=lambda: True)
+    fake_server = types.SimpleNamespace(port=19001)
+    fake_process = types.SimpleNamespace(pid=4321)
+
+    monkeypatch.setattr(max_bootstrap, "_register_process_cleanup", lambda: None)
+    monkeypatch.setattr(menu, "_runtime", lambda: types.SimpleNamespace(execute=_execute))
+    monkeypatch.setattr(menu, "remove_menu", lambda: None)
+    monkeypatch.setattr(menu, "_uses_new_menu_system", lambda: False)
+    monkeypatch.setattr(menu, "_menu_script_legacy", lambda: "menu")
+    monkeypatch.setattr(menu, "_shutdown_callback_script", lambda: "shutdown")
+    monkeypatch.setattr(
+        dispatcher_mod,
+        "create_dispatcher",
+        lambda: (calls.append("dispatcher") or "disp", fake_pump),
+    )
+    monkeypatch.setattr(max_bootstrap, "start_embedded_server", lambda **kw: calls.append("embedded") or fake_server)
+    monkeypatch.setattr(max_bootstrap, "start_qt_bridge", lambda port: calls.append("qt") or "qt")
+    monkeypatch.setattr(max_bootstrap, "start_sidecar_server", lambda **kw: calls.append("sidecar") or fake_process)
+
+    result = max_bootstrap.start_sidecar_bridge()
+
+    assert "dcc-mcp-3dsmax Max UI integration skipped: menu failed" in capsys.readouterr().out
+    assert calls == ["dispatcher", "embedded", "qt", "sidecar"]
+    assert result["sidecar_process"] is fake_process
+
+
+def test_manual_main_recovers_from_shutdown_callback_failure(monkeypatch, capsys):
+    import dcc_mcp_3dsmax.dispatcher as dispatcher_mod
+    from dcc_mcp_3dsmax import max_bootstrap, menu
+
+    def _execute(script):
+        if script == "shutdown":
+            raise RuntimeError("shutdown failed")
+
+    calls = []
+    fake_pump = types.SimpleNamespace(install=lambda: True)
+    fake_server = types.SimpleNamespace(port=19002)
+    fake_process = types.SimpleNamespace(pid=4322)
+
+    monkeypatch.delenv("DCC_MCP_3DSMAX_BOOT_MODE", raising=False)
+    monkeypatch.setattr(max_bootstrap, "_register_process_cleanup", lambda: None)
+    monkeypatch.setattr(menu, "_runtime", lambda: types.SimpleNamespace(execute=_execute))
+    monkeypatch.setattr(menu, "remove_menu", lambda: None)
+    monkeypatch.setattr(menu, "_uses_new_menu_system", lambda: False)
+    monkeypatch.setattr(menu, "_menu_script_legacy", lambda: "menu")
+    monkeypatch.setattr(menu, "_shutdown_callback_script", lambda: "shutdown")
+    monkeypatch.setattr(
+        dispatcher_mod,
+        "create_dispatcher",
+        lambda: (calls.append("dispatcher") or "disp", fake_pump),
+    )
+    monkeypatch.setattr(max_bootstrap, "start_embedded_server", lambda **kw: calls.append("embedded") or fake_server)
+    monkeypatch.setattr(max_bootstrap, "start_qt_bridge", lambda port: calls.append("qt") or "qt")
+    monkeypatch.setattr(max_bootstrap, "start_sidecar_server", lambda **kw: calls.append("sidecar") or fake_process)
+
+    result = max_bootstrap.main()
+
+    assert "dcc-mcp-3dsmax Max UI integration skipped: shutdown failed" in capsys.readouterr().out
+    assert calls == ["dispatcher", "embedded", "qt", "sidecar"]
+    assert result["sidecar_process"] is fake_process

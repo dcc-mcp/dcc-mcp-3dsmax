@@ -294,7 +294,7 @@
     py += "        _require_runtime_versions()\n"
     py += "        _controlled(pkg, install_payload, 'runtime package', pkg_id)\n"
     py += "        dcc_mcp_3dsmax = _import_bound(pkg, pkg_id, install_payload)\n"
-    py += "        dcc_mcp_3dsmax.main()\n"
+    py += "        dcc_mcp_3dsmax.main(strict_ui=True)\n"
     py += "        print('dcc-mcp-3dsmax runtime ready:', pkg)\n"
     python.Execute py
 )

@@ -393,7 +393,7 @@ def render_startup_script(log_dir: Path) -> str:
         "    phase='startup', log_dir=bootstrap_error_dir):\n"
         "    _require_runtime_versions()\n"
         "    import dcc_mcp_3dsmax\n"
-        "    dcc_mcp_3dsmax.main()\n"
+        "    dcc_mcp_3dsmax.main(strict_ui=True)\n"
         "    print('dcc-mcp-3dsmax runtime ready from startup hook')\n"
     ) % (
         encoded_log_dir,

@@ -73,7 +73,7 @@ def test_mzp_scripts_are_maintained_as_templates():
 
     assert startup.is_file()
     assert install.is_file()
-    assert "dcc_mcp_3dsmax.main()" in startup.read_text(encoding="utf-8")
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in startup.read_text(encoding="utf-8")
     assert "{{VERSION}}" in install.read_text(encoding="utf-8")
 
 
@@ -237,7 +237,7 @@ def test_install_script_normalizes_paths_before_embedding_in_python(tmp_path):
     assert "{{VERSION}}" not in text
     assert "dcc_mcp_3dsmax.install_menu()" not in text
     assert "dcc_mcp_3dsmax.install_shutdown_callback()" not in text
-    assert "dcc_mcp_3dsmax.main()" in text
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in text
     assert "capture_bootstrap_errors" in text
     assert "with capture_bootstrap_errors(" in text
     assert "def _cleanup_obsolete_payloads(active_key):" in text
@@ -435,7 +435,7 @@ def test_startup_script_installs_menu_after_adding_package_path(tmp_path):
     assert "sys.path.insert(0, str(pkg))" in text
     assert "dcc_mcp_3dsmax.install_menu()" not in text
     assert "dcc_mcp_3dsmax.install_shutdown_callback()" not in text
-    assert "dcc_mcp_3dsmax.main()" in text
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in text
     assert "capture_bootstrap_errors" in text
     assert "phase='mzp_startup'" in text
     assert "DCC_MCP_3DSMAX_PORT" not in text

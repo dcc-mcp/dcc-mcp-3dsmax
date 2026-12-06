@@ -245,7 +245,7 @@ def build_startup_script(*, source: str, repo_root: Path) -> str:
         + "    phase='startup', log_dir=bootstrap_error_dir):\n"
         + "    _require_runtime_versions()\n"
         + "    import dcc_mcp_3dsmax\n"
-        + "    dcc_mcp_3dsmax.main()\n"
+        + "    dcc_mcp_3dsmax.main(strict_ui=True)\n"
         + "    print('dcc-mcp-3dsmax runtime ready from startup hook')\n"
     )
     escaped_lines = ['    py += "{}\\n"'.format(_maxscript_string(line)) for line in python_code.splitlines()]
