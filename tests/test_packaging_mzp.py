@@ -73,7 +73,7 @@ def test_mzp_scripts_are_maintained_as_templates():
 
     assert startup.is_file()
     assert install.is_file()
-    assert "dcc_mcp_3dsmax.main()" in startup.read_text(encoding="utf-8")
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in startup.read_text(encoding="utf-8")
     assert "{{VERSION}}" in install.read_text(encoding="utf-8")
 
 
@@ -235,9 +235,9 @@ def test_install_script_normalizes_paths_before_embedding_in_python(tmp_path):
     assert "current_file = install_dir / 'current.txt'" in text
     assert "version_name = '1.2.3'" in text
     assert "{{VERSION}}" not in text
-    assert "dcc_mcp_3dsmax.install_menu()" in text
-    assert "dcc_mcp_3dsmax.install_shutdown_callback()" in text
-    assert "dcc_mcp_3dsmax.main()" in text
+    assert "dcc_mcp_3dsmax.install_menu()" not in text
+    assert "dcc_mcp_3dsmax.install_shutdown_callback()" not in text
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in text
     assert "capture_bootstrap_errors" in text
     assert "with capture_bootstrap_errors(" in text
     assert "def _cleanup_obsolete_payloads(active_key):" in text
@@ -433,9 +433,9 @@ def test_startup_script_installs_menu_after_adding_package_path(tmp_path):
     assert "base.parent / 'python'" in text
     assert "def _compatible_python_path(path):" in text
     assert "sys.path.insert(0, str(pkg))" in text
-    assert "dcc_mcp_3dsmax.install_menu()" in text
-    assert "dcc_mcp_3dsmax.install_shutdown_callback()" in text
-    assert "dcc_mcp_3dsmax.main()" in text
+    assert "dcc_mcp_3dsmax.install_menu()" not in text
+    assert "dcc_mcp_3dsmax.install_shutdown_callback()" not in text
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in text
     assert "capture_bootstrap_errors" in text
     assert "phase='mzp_startup'" in text
     assert "DCC_MCP_3DSMAX_PORT" not in text
@@ -996,7 +996,7 @@ def test_adapter_has_no_runtime_backfill_lock_and_requires_fixed_public_core():
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     assert not (ROOT / "packaging" / "mzp-runtime.lock.json").exists()
-    assert assembler.resolve_dependency_minimum(ROOT, "dcc-mcp-core") >= "0.20.22"
+    assert assembler.resolve_dependency_minimum(ROOT, "dcc-mcp-core") == "0.22.2"
     assert "typing-extensions" not in project.casefold()
 
 
@@ -1395,7 +1395,7 @@ def test_runtime_and_bootstrap_dependency_range_matches_project_metadata():
                 "python_version": "3.7.9",
                 "host_version": "2022",
                 "core_version": "0.20.21",
-                "server_version": "0.20.22",
+                "server_version": "0.22.2",
             },
             "core_version_too_old",
         ),
@@ -1447,3 +1447,14 @@ def test_workflow_cannot_upload_mzp_before_real_python37_registration(workflow):
     python37_check = text.index("Smoke-check MZP payload with Python 3.7", python37_setup)
 
     assert modern < python37_setup < python37_check < upload
+
+
+def test_startup_script_defers_core_import_until_payload_is_on_sys_path():
+    text = (TEMPLATES_DIR / "dcc_mcp_3dsmax_startup.ms").read_text(encoding="utf-8")
+
+    # Top-level startup must not import dcc_mcp_core before bundled payload is added to sys.path,
+    # and must evict stale host-embedded dcc_mcp_core modules when using the bundled payload.
+    prepend_idx = text.index("def _prepend(paths):")
+    assert "from dcc_mcp_core" not in text[:prepend_idx]
+    assert "del sys.modules[_mod_name]" in text
+    assert text.index("sys.path.insert(0, str(pkg))") < text.index("from dcc_mcp_core.install_lifecycle import safe_remove_tree")

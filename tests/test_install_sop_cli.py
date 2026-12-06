@@ -436,7 +436,7 @@ def test_validate_public_report_survives_schema_read_failure(monkeypatch, error)
         "status": "failed",
         "dcc_type": "3dsmax",
         "adapter_version": "0.2.13",
-        "core_version": "0.20.34",
+        "core_version": "0.22.2",
         "steps": [],
         "next_steps": [],
         "receipt_path": None,
@@ -582,7 +582,7 @@ def test_dry_run_does_not_write_a_hook_receipt_or_install_package(tmp_path, caps
             {
                 "python_version": "3.6.15",
                 "core_version": "0.20.22",
-                "server_version": "0.20.22",
+                "server_version": "0.22.2",
                 "host_version": "2025",
             },
             "python_version_unsupported",
@@ -591,7 +591,7 @@ def test_dry_run_does_not_write_a_hook_receipt_or_install_package(tmp_path, caps
             {
                 "python_version": "3.11.9",
                 "core_version": "0.20.21",
-                "server_version": "0.20.22",
+                "server_version": "0.22.2",
                 "host_version": "2025",
             },
             "core_version_too_old",
@@ -658,6 +658,7 @@ def test_target_probes_read_canonical_distribution_metadata(tmp_path, monkeypatc
     _write_probe_distribution(tmp_path, "dcc_mcp_core", "dcc-mcp-core", "0.20.22")
     _write_probe_distribution(tmp_path, "dcc_mcp_server", "dcc-mcp-server", "0.20.22")
     _write_probe_distribution(tmp_path, "dcc_mcp_3dsmax", "dcc-mcp-3dsmax", "0.2.2", module_version="0.2.2")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
 
     target = cli._probe_target(Path(sys.executable))
@@ -1282,10 +1283,13 @@ def test_startup_hook_captures_bootstrap_failures_and_reraises() -> None:
     cli = _install_cli()
 
     text = cli.render_startup_script(Path("C:/safe/bootstrap-errors"))
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in text
+    assert "dcc_mcp_3dsmax.install_menu()" not in text
+    assert "dcc_mcp_3dsmax.install_shutdown_callback()" not in text
 
     assert "capture_bootstrap_errors" in text
     assert "with capture_bootstrap_errors(" in text
-    assert "dcc_mcp_3dsmax.main()" in text
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in text
     assert "except" not in text
 
 
@@ -1545,7 +1549,7 @@ def test_readiness_does_not_capture_base_exceptions(tmp_path, capsys, monkeypatc
             {
                 "python_version": "3.6.15",
                 "core_version": "0.20.22",
-                "server_version": "0.20.22",
+                "server_version": "0.22.2",
                 "host_version": "2025",
             },
             "python_version_unsupported",
@@ -1554,20 +1558,20 @@ def test_readiness_does_not_capture_base_exceptions(tmp_path, capsys, monkeypatc
             {
                 "python_version": "3.11.9",
                 "core_version": "0.20.21",
-                "server_version": "0.20.22",
+                "server_version": "0.22.2",
                 "host_version": "2025",
             },
             "core_version_too_old",
         ),
         (
-            {"python_version": "3.11.9", "core_version": "1.0.0", "server_version": "0.20.22", "host_version": "2025"},
+            {"python_version": "3.11.9", "core_version": "1.0.0", "server_version": "0.22.2", "host_version": "2025"},
             "core_version_unsupported",
         ),
         (
             {
                 "python_version": "3.11.9",
                 "core_version": "0.20.22",
-                "server_version": "0.20.22",
+                "server_version": "0.22.2",
                 "host_version": "2016",
             },
             "host_version_unsupported",

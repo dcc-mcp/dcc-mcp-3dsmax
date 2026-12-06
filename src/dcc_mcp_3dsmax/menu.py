@@ -174,11 +174,35 @@ def install_menu() -> bool:
 
 def install_shutdown_callback() -> bool:
     """Stop the sidecar before 3ds Max enters shutdown."""
+    if _is_batch_mode():
+        return False
     rt = _runtime()
     if rt is None:
         return False
     rt.execute(_shutdown_callback_script())
     return True
+
+
+def _is_batch_mode() -> bool:
+    import os  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    executable = str(getattr(sys, "executable", "") or "").lower()
+    if "3dsmaxbatch" in executable or "3dsmaxcmd" in executable:
+        return True
+    if os.name == "nt":
+        try:
+            import ctypes  # noqa: PLC0415
+
+            get_cmd = ctypes.windll.kernel32.GetCommandLineW
+            get_cmd.restype = ctypes.c_wchar_p
+            cmdline = str(get_cmd() or "").lower()
+            tokens = cmdline.split()
+            if "-batch" in tokens or any("3dsmaxbatch" in tok or "3dsmaxcmd" in tok for tok in tokens):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
 
 
 def _runtime() -> Any:

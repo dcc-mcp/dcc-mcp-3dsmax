@@ -244,10 +244,14 @@ def build_startup_script(*, source: str, repo_root: Path) -> str:
         + "    '3dsmax', adapter_version='0.2.2', min_core_version='0.22.2',\n"
         + "    phase='startup', log_dir=bootstrap_error_dir):\n"
         + "    _require_runtime_versions()\n"
+        + "    import inspect\n"
         + "    import dcc_mcp_3dsmax\n"
-        + "    dcc_mcp_3dsmax.install_menu()\n"
-        + "    dcc_mcp_3dsmax.install_shutdown_callback()\n"
-        + "    dcc_mcp_3dsmax.main()\n"
+        + "    if 'strict_ui' in inspect.signature(dcc_mcp_3dsmax.main).parameters:\n"
+        + "        dcc_mcp_3dsmax.main(strict_ui=True)\n"
+        + "    else:\n"
+        + "        dcc_mcp_3dsmax.install_menu()\n"
+        + "        dcc_mcp_3dsmax.install_shutdown_callback()\n"
+        + "        dcc_mcp_3dsmax.main()\n"
         + "    print('dcc-mcp-3dsmax runtime ready from startup hook')\n"
     )
     escaped_lines = ['    py += "{}\\n"'.format(_maxscript_string(line)) for line in python_code.splitlines()]

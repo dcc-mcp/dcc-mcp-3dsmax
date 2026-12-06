@@ -36,12 +36,16 @@ def start_sidecar_bridge(
     *,
     register_builtins: bool = True,
     include_bundled: bool = True,
+    strict_ui: bool = False,
 ) -> Any:
     """Start the discovery server, Qt host bridge, and external sidecar."""
     from dcc_mcp_3dsmax.dispatcher import create_dispatcher  # noqa: PLC0415
 
     _register_process_cleanup()
-    _install_max_integration()
+    if strict_ui:
+        _install_max_integration(strict=True)
+    else:
+        _install_max_integration()
     dispatcher, pump = create_dispatcher()
     pump_installed = bool(pump is not None and pump.install())
     effective_dispatcher = dispatcher if pump is None or pump_installed else None
@@ -145,6 +149,13 @@ def stop_sidecar_bridge(timeout: float = 5.0) -> None:
             process.wait(timeout=timeout)
         print("dcc-mcp-3dsmax sidecar server stopped pid={}".format(process.pid))
 
+    # Do not rewrite services.json here. Core 0.22.2's FileRegistry serialises
+    # every registry write with services.lock and reloads the live snapshot
+    # inside that transaction. The sidecar deregisters its own row through that
+    # transaction on clean shutdown; on a hard kill, the gateway reaps the row
+    # because both the OS-held sentinel and the bound host_pid die with it.
+    # An unlocked delete here would overwrite a concurrent registration made
+    # by another DCC (e.g. Maya) between our read and replace.
     stop_qt_bridge()
     stop_bridge()
 
@@ -314,13 +325,14 @@ def _sidecar_display_name() -> str:
     return "3ds Max {} pid {}".format(_max_version_label(), os.getpid())
 
 
-def _install_max_integration() -> None:
+def _install_max_integration(*, strict: bool = False) -> None:
     try:
-        from dcc_mcp_3dsmax.menu import install_menu, install_shutdown_callback  # noqa: PLC0415
+        from dcc_mcp_3dsmax.menu import install_menu  # noqa: PLC0415
 
         install_menu()
-        install_shutdown_callback()
     except Exception as exc:  # noqa: BLE001
+        if strict:
+            raise
         print("dcc-mcp-3dsmax Max UI integration skipped: {}".format(exc))
 
 
@@ -394,14 +406,19 @@ def _sanitize_max_version_label(value: str) -> str:
     return cleaned.strip() or "unknown"
 
 
-def main() -> Any:
+def main(*, strict_ui: bool = False) -> Any:
     """Default entry point used by 3ds Max startup scripts."""
     mode = os.environ.get("DCC_MCP_3DSMAX_BOOT_MODE", "sidecar").strip().lower()
     if mode in {"runtime", "sidecar"}:
+        if strict_ui:
+            return start_sidecar_bridge(strict_ui=True)
         return start_sidecar_bridge()
 
     _register_process_cleanup()
-    _install_max_integration()
+    if strict_ui:
+        _install_max_integration(strict=True)
+    else:
+        _install_max_integration()
     if mode in {"server", "embedded-server"}:
         return start_embedded_server()
     if mode in {"embedded", "embedded-sidecar", "bridge"}:
