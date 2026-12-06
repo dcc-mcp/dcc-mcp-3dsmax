@@ -39,14 +39,29 @@ Prefer typed skills and tools over raw scripts.
 
 ## Installation
 
-The standard path is the official `dccmcp` CLI. Install it first, then let it
-install and verify the 3ds Max adapter. `dcc-mcp-cli` remains a compatibility
-alias for existing automation.
+The standard path is the official `dccmcp` CLI from
+[`dcc-mcp/dcc-mcp-cli`](https://github.com/dcc-mcp/dcc-mcp-cli). Install the CLI,
+then let it discover your 3ds Max installation, build an adapter install plan,
+and verify the adapter. `dcc-mcp-cli` remains a compatibility alias for existing
+automation. This adapter requires `dcc-mcp-core>=0.22.2` and
+`dcc-mcp-server>=0.22.2`; pair that Core baseline with the `dccmcp` 0.23.x
+release line. Installing Core itself does not provide the `dccmcp` command.
 
 ### Install the standard CLI
 
 If `dccmcp` is missing, obtain user consent before installing the official
-release from the CLI repository:
+release. Prefer the package manager or PyPI channel:
+
+```powershell
+# Windows (WinGet; provides `dccmcp`)
+winget install --id DccMcp.DccMcpCli --exact
+
+# Or install the Python distribution into your active environment
+python -m pip install --upgrade dcc-mcp-cli
+```
+
+On macOS use `brew tap dcc-mcp/tap && brew install dccmcp`. The standalone
+installer is also available when a package manager is not preferred:
 
 ```bash
 # Linux/macOS
@@ -60,48 +75,59 @@ Get-Content -Raw .\install-cli.ps1
 & .\install-cli.ps1
 ```
 
-Check for updates, then stage the latest CLI for the next launch:
+Confirm the install and check for updates:
 
 ```bash
-dccmcp update check
-dccmcp update apply
+dccmcp --version
+dccmcp update          # normal self-update
+dccmcp update check    # read-only check
+dccmcp update apply    # explicitly stage the next launch
 ```
 
 `update apply` stages the CLI only. It does not update a running
 `dcc-mcp-server`; update that server in its own environment.
 
-### Install the adapter with the CLI
+### Install and verify the adapter with `dccmcp`
 
-From a shell with the 3ds Max Python interpreter available, install the public
-package and run the adapter lifecycle CLI with explicit host paths. See
-[`install.md`](install.md) for the full Install SOP v1 runbook and flags.
+Discover the installed hosts first, then build an auditable plan and execute
+it after consent. Pass the same explicit host directory and interpreter to
+every step so multiple installed 3ds Max versions cannot be confused:
 
 ```powershell
-$dccPath = "<3ds Max install directory>"
-$pythonExe = "<3ds Max Python executable>"
+$dccPath = "C:\Program Files\Autodesk\3ds Max 2025"
+$pythonExe = "C:\Program Files\Autodesk\3ds Max 2025\3dsmaxpy.exe"
 
-python -m pip install --upgrade dcc-mcp-3dsmax
-dcc-mcp-3dsmax install --json --dry-run `
-  --dcc-path $dccPath `
-  --python $pythonExe
-dcc-mcp-3dsmax install --json --yes `
-  --dcc-path $dccPath `
-  --python $pythonExe
-dcc-mcp-3dsmax verify --json `
-  --dcc-path $dccPath `
-  --python $pythonExe
+dccmcp discover --dcc-type 3dsmax
+dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json
+dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json --execute
+dccmcp verify --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json
 ```
 
-After a successful CLI install, connect agents to
+`install` without `--execute` only produces a plan; `--execute` performs the
+package install with consent gating. Follow the plan's `next_steps`, including
+any host-side setup it reports. After a successful install, connect agents to
 `http://127.0.0.1:9765/mcp` only when the verification report shows
 `directly_usable=true`.
 
-### Host-side release artifact
+### Host-side supplement
 
-The drag-and-drop MZP release artifact remains available for the 3ds Max host
-installation path. It is a host-side supplement, not the standard CLI workflow
-and not a replacement for CLI verification. See [`install.md`](install.md)
-for ownership boundaries and upgrade rules.
+The 3ds Max plugin must be enabled inside the host and remain alive before it
+registers an instance. The drag-and-drop MZP release artifact remains available
+for this 3ds Max host installation path; it is a host-side supplement, not the
+standard CLI workflow and not a replacement for `dccmcp verify`. Follow the
+plan's `next_steps` and [`install.md`](install.md) for the host-side startup
+hook, ownership boundaries, and upgrade rules.
+
+For operators who need the adapter's own Install SOP v1 lifecycle commands
+(for example, a studio-managed deployment without the CLI), the equivalent
+direct form is documented in [`install.md`](install.md):
+
+```powershell
+python -m pip install --upgrade dcc-mcp-3dsmax
+dcc-mcp-3dsmax install --json --dry-run --dcc-path $dccPath --python $pythonExe
+dcc-mcp-3dsmax install --json --yes --dcc-path $dccPath --python $pythonExe
+dcc-mcp-3dsmax verify --json --dcc-path $dccPath --python $pythonExe
+```
 
 ## Features
 
@@ -118,29 +144,32 @@ The fastest way to install is to let your AI agent do it. In Cursor, Claude, or
 any MCP-capable agent host, ask:
 
 ```text
-Please install and verify dcc-mcp-3dsmax.
+Please install and verify dcc-mcp-3dsmax with the official dccmcp CLI.
 
-First clone or locate the dcc-mcp-3dsmax repository and resolve its absolute
-path as REPO_ROOT. Then read these absolute-path files before making changes:
-
-- <REPO_ROOT>\install.md
-- <REPO_ROOT>\skills\dcc-mcp-3dsmax-setup\SKILL.md
-
-Follow the Install SOP v1 lifecycle exactly:
-
-1. Locate my 3dsmaxpy.exe. If it cannot be found, ask me for the absolute path.
-2. Run `dcc-mcp-3dsmax install --json --dry-run` with explicit `--dcc-path`
-   and `--python`, inspect the machine-readable plan, then rerun with `--yes`.
-3. Preserve the receipt and follow any restart next step.
-4. Run `dcc-mcp-3dsmax verify --json`; only
+1. Confirm `dccmcp` is on PATH (`dccmcp --version`). If it is missing, ask
+   first, then install it with `winget install --id DccMcp.DccMcpCli --exact`
+   or `python -m pip install --upgrade dcc-mcp-cli`.
+2. Locate my 3ds Max install directory and 3dsmaxpy.exe. If either cannot be
+   found, ask me for the absolute path. Reuse these exact values as DCC_PATH
+   and PYTHON_EXE in every step below so a multi-version install cannot be
+   confused with another instance.
+3. Run `dccmcp discover --dcc-type 3dsmax`, then
+   `dccmcp install --dcc-type 3dsmax --dcc-path DCC_PATH --python PYTHON_EXE --json`
+   to inspect the machine-readable plan. Ask before adding `--execute` to
+   perform the install.
+4. Follow the plan's `next_steps`. If it includes `read-install-instructions`,
+   read the adapter `install.md` and complete the host-side startup setup.
+5. Run `dccmcp verify --dcc-type 3dsmax --dcc-path DCC_PATH --python PYTHON_EXE --json`
+   with the SAME `--dcc-path` and `--python` used at install time. Only
    `verify.directly_usable=true` proves typed tools are callable.
-5. Configure the MCP host for http://127.0.0.1:9765/mcp only after verification.
+6. Configure the MCP host for http://127.0.0.1:9765/mcp only after verification.
 ```
 
-The agent reads [`install.md`](install.md), uses the standard lifecycle verbs,
-and preserves the structured receipt. The drag-and-drop MZP remains documented
-as the host-side release-artifact path. Repository CI is hermetic and does not
-claim that a licensed 3ds Max host was opened.
+The agent uses the official CLI, preserves the structured install receipt, and
+passes the exact host path and interpreter to both install and verify. The
+drag-and-drop MZP remains documented as the host-side release-artifact path.
+Repository CI is hermetic and does not claim that a licensed 3ds Max host was
+opened.
 
 ## Quickstart (inside 3ds Max MAXScript Listener)
 
