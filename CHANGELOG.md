@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.20](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.19...v0.2.20) (2026-12-06)
+
+
+### Bug Fixes
+
+* require dcc-mcp-core 0.22.2 for the shared registry ([#250](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/250)) ([b32fdeb](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/b32fdeb2d01552ea83783bf2e62b1ab307818950))
+
+
+### Documentation
+
+* refresh the generated DCC-MCP host matrix pointer ([#244](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/244)) ([35ba1cc](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/35ba1cc4c96e3aa245a02037d0bb1a48e59d4ced))
+
 ## [0.2.19](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.18...v0.2.19) (2026-10-29)
 
 
