@@ -235,8 +235,8 @@ def test_install_script_normalizes_paths_before_embedding_in_python(tmp_path):
     assert "current_file = install_dir / 'current.txt'" in text
     assert "version_name = '1.2.3'" in text
     assert "{{VERSION}}" not in text
-    assert "dcc_mcp_3dsmax.install_menu()" in text
-    assert "dcc_mcp_3dsmax.install_shutdown_callback()" in text
+    assert "dcc_mcp_3dsmax.install_menu()" not in text
+    assert "dcc_mcp_3dsmax.install_shutdown_callback()" not in text
     assert "dcc_mcp_3dsmax.main()" in text
     assert "capture_bootstrap_errors" in text
     assert "with capture_bootstrap_errors(" in text
@@ -433,8 +433,8 @@ def test_startup_script_installs_menu_after_adding_package_path(tmp_path):
     assert "base.parent / 'python'" in text
     assert "def _compatible_python_path(path):" in text
     assert "sys.path.insert(0, str(pkg))" in text
-    assert "dcc_mcp_3dsmax.install_menu()" in text
-    assert "dcc_mcp_3dsmax.install_shutdown_callback()" in text
+    assert "dcc_mcp_3dsmax.install_menu()" not in text
+    assert "dcc_mcp_3dsmax.install_shutdown_callback()" not in text
     assert "dcc_mcp_3dsmax.main()" in text
     assert "capture_bootstrap_errors" in text
     assert "phase='mzp_startup'" in text

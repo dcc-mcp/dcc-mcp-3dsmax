@@ -238,8 +238,6 @@
         py += "        _controlled(pkg, root, 'runtime package', pkg_id)\n"
         py += "        dcc_mcp_3dsmax = _import_bound(pkg, pkg_id)\n"
         py += "        dcc_mcp_3dsmax.remove_menu()\n"
-        py += "        dcc_mcp_3dsmax.install_menu()\n"
-        py += "        dcc_mcp_3dsmax.install_shutdown_callback()\n"
         py += "        dcc_mcp_3dsmax.main()\n"
         py += "_stop_existing('install')\n"
         py += "_clear_adapter_modules()\n"

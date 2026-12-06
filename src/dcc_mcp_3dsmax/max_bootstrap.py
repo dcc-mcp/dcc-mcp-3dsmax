@@ -315,13 +315,9 @@ def _sidecar_display_name() -> str:
 
 
 def _install_max_integration() -> None:
-    try:
-        from dcc_mcp_3dsmax.menu import install_menu, install_shutdown_callback  # noqa: PLC0415
+    from dcc_mcp_3dsmax.menu import install_menu  # noqa: PLC0415
 
-        install_menu()
-        install_shutdown_callback()
-    except Exception as exc:  # noqa: BLE001
-        print("dcc-mcp-3dsmax Max UI integration skipped: {}".format(exc))
+    install_menu()
 
 
 def _max_version_label() -> str:

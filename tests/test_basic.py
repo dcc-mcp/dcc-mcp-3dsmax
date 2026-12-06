@@ -1540,3 +1540,54 @@ class TestCapabilities:
         assert isinstance(caps_dict, dict)
         assert "dcc_name" in caps_dict
         assert caps_dict["dcc_name"] == "3dsmax"
+
+
+def test_bootstrap_rebuilds_menu_and_registers_shutdown_once(monkeypatch):
+    from dcc_mcp_3dsmax import max_bootstrap, menu
+
+    executions = []
+    monkeypatch.setattr(menu, "_runtime", lambda: types.SimpleNamespace(execute=executions.append))
+    monkeypatch.setattr(menu, "remove_menu", lambda: None)
+    monkeypatch.setattr(menu, "_uses_new_menu_system", lambda: False)
+    monkeypatch.setattr(menu, "_menu_script_legacy", lambda: "menu")
+    monkeypatch.setattr(menu, "_shutdown_callback_script", lambda: "shutdown")
+
+    max_bootstrap._install_max_integration()
+
+    assert executions == ["menu", "shutdown"]
+
+
+def test_bootstrap_propagates_menu_install_failure(monkeypatch):
+    from dcc_mcp_3dsmax import max_bootstrap, menu
+
+    def _execute(script):
+        if script == "menu":
+            raise RuntimeError("menu failed")
+
+    monkeypatch.setattr(max_bootstrap, "_register_process_cleanup", lambda: None)
+    monkeypatch.setattr(menu, "_runtime", lambda: types.SimpleNamespace(execute=_execute))
+    monkeypatch.setattr(menu, "remove_menu", lambda: None)
+    monkeypatch.setattr(menu, "_uses_new_menu_system", lambda: False)
+    monkeypatch.setattr(menu, "_menu_script_legacy", lambda: "menu")
+    monkeypatch.setattr(menu, "_shutdown_callback_script", lambda: "shutdown")
+
+    with pytest.raises(RuntimeError, match="menu failed"):
+        max_bootstrap.main()
+
+
+def test_bootstrap_propagates_shutdown_callback_failure(monkeypatch):
+    from dcc_mcp_3dsmax import max_bootstrap, menu
+
+    def _execute(script):
+        if script == "shutdown":
+            raise RuntimeError("shutdown failed")
+
+    monkeypatch.setattr(max_bootstrap, "_register_process_cleanup", lambda: None)
+    monkeypatch.setattr(menu, "_runtime", lambda: types.SimpleNamespace(execute=_execute))
+    monkeypatch.setattr(menu, "remove_menu", lambda: None)
+    monkeypatch.setattr(menu, "_uses_new_menu_system", lambda: False)
+    monkeypatch.setattr(menu, "_menu_script_legacy", lambda: "menu")
+    monkeypatch.setattr(menu, "_shutdown_callback_script", lambda: "shutdown")
+
+    with pytest.raises(RuntimeError, match="shutdown failed"):
+        max_bootstrap.main()

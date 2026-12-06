@@ -1283,6 +1283,9 @@ def test_startup_hook_captures_bootstrap_failures_and_reraises() -> None:
     cli = _install_cli()
 
     text = cli.render_startup_script(Path("C:/safe/bootstrap-errors"))
+    assert "dcc_mcp_3dsmax.main()" in text
+    assert "dcc_mcp_3dsmax.install_menu()" not in text
+    assert "dcc_mcp_3dsmax.install_shutdown_callback()" not in text
 
     assert "capture_bootstrap_errors" in text
     assert "with capture_bootstrap_errors(" in text
