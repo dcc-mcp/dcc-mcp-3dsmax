@@ -137,11 +137,9 @@ def stop_sidecar_bridge(timeout: float = 5.0) -> None:
     _stop_embedded_server_if_loaded()
     _uninstall_embedded_pump()
 
-    contract = _sidecar_launch_contract
     process = _sidecar_process
     _sidecar_process = None
     _sidecar_launch_contract = None
-    sidecar_pid = getattr(process, "pid", None)
     if process is not None and process.poll() is None:
         process.terminate()
         try:
@@ -151,65 +149,15 @@ def stop_sidecar_bridge(timeout: float = 5.0) -> None:
             process.wait(timeout=timeout)
         print("dcc-mcp-3dsmax sidecar server stopped pid={}".format(process.pid))
 
-    _cleanup_sidecar_registry_entry(contract, sidecar_pid=sidecar_pid)
+    # Do not rewrite services.json here. Core 0.22.2's FileRegistry serialises
+    # every registry write with services.lock and reloads the live snapshot
+    # inside that transaction. The sidecar deregisters its own row through that
+    # transaction on clean shutdown; on a hard kill, the gateway reaps the row
+    # because both the OS-held sentinel and the bound host_pid die with it.
+    # An unlocked delete here would overwrite a concurrent registration made
+    # by another DCC (e.g. Maya) between our read and replace.
     stop_qt_bridge()
     stop_bridge()
-
-
-def _cleanup_sidecar_registry_entry(
-    contract: Optional[dict],
-    *,
-    sidecar_pid: Optional[int] = None,
-) -> None:
-    if not isinstance(contract, dict):
-        return
-    registry_dir = contract.get("registry_dir")
-    selector = contract.get("readiness_selector") or {}
-    instance_id = selector.get("instance_id") if isinstance(selector, dict) else None
-    if not registry_dir or (not instance_id and sidecar_pid is None):
-        return
-    try:
-        import json  # noqa: PLC0415
-        import time  # noqa: PLC0415
-        import uuid  # noqa: PLC0415
-
-        reg_path = Path(str(registry_dir))
-        services_path = reg_path / "services.json"
-        if not services_path.is_file():
-            return
-        removed_sentinels = []
-        for _ in range(3):
-            try:
-                raw = json.loads(services_path.read_text(encoding="utf-8"))
-                if not isinstance(raw, list):
-                    return
-                kept = []
-                for entry in raw:
-                    if isinstance(entry, dict) and entry.get("dcc_type") == "3dsmax":
-                        matches_instance = bool(instance_id and entry.get("instance_id") == instance_id)
-                        matches_pid = sidecar_pid is not None and entry.get("pid") == sidecar_pid
-                        if matches_instance or matches_pid:
-                            sentinel = entry.get("sentinel_path")
-                            if sentinel:
-                                removed_sentinels.append(Path(str(sentinel)))
-                            continue
-                    kept.append(entry)
-                if len(kept) == len(raw):
-                    break
-                tmp_path = reg_path / ".services.{}.tmp".format(uuid.uuid4().hex)
-                tmp_path.write_text(json.dumps(kept, separators=(",", ":")), encoding="utf-8")
-                os.replace(str(tmp_path), str(services_path))
-                break
-            except PermissionError:
-                time.sleep(0.02)
-        for sentinel_path in removed_sentinels:
-            try:
-                if sentinel_path.is_file():
-                    sentinel_path.unlink()
-            except OSError:
-                pass
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def _stop_embedded_server_if_loaded() -> None:

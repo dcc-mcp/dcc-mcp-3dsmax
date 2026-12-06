@@ -1675,7 +1675,15 @@ def test_install_shutdown_callback_skips_batch_mode(monkeypatch):
     assert executions == []
 
 
-def test_stop_sidecar_bridge_cleans_registry_entry_immediately(tmp_path, monkeypatch):
+def test_stop_sidecar_bridge_leaves_registry_to_core_write_transaction(tmp_path, monkeypatch):
+    """Shutdown must never rewrite services.json behind Core's write lock.
+
+    Core 0.22.2 reloads the live snapshot inside ``services.lock`` for every
+    registry write. An adapter-side delete of our own row would publish a
+    stale snapshot and erase any instance another DCC registered in the
+    meantime. Cleanup belongs to the sidecar's transactional deregistration
+    and to the gateway's dead-sentinel/dead-host reaper.
+    """
     from dcc_mcp_3dsmax import max_bootstrap
 
     reg_dir = tmp_path / "reg"
@@ -1684,24 +1692,25 @@ def test_stop_sidecar_bridge_cleans_registry_entry_immediately(tmp_path, monkeyp
     sentinel = locks_dir / "3dsmax-abc.lock"
     sentinel.write_text("", encoding="utf-8")
     services_path = reg_dir / "services.json"
-    services_path.write_text(
-        json.dumps(
-            [
-                {
-                    "dcc_type": "3dsmax",
-                    "instance_id": "abc",
-                    "pid": 43210,
-                    "sentinel_path": str(sentinel),
-                },
-                {
-                    "dcc_type": "__gateway__",
-                    "instance_id": "gw-1",
-                    "pid": 99999,
-                },
-            ]
-        ),
-        encoding="utf-8",
-    )
+    original_entries = [
+        {
+            "dcc_type": "3dsmax",
+            "instance_id": "abc",
+            "pid": 43210,
+            "sentinel_path": str(sentinel),
+        },
+        {
+            "dcc_type": "maya",
+            "instance_id": "maya-1",
+            "pid": 99998,
+        },
+        {
+            "dcc_type": "__gateway__",
+            "instance_id": "gw-1",
+            "pid": 99999,
+        },
+    ]
+    services_path.write_text(json.dumps(original_entries), encoding="utf-8")
 
     class _FakeProc:
         pid = 43210
@@ -1719,7 +1728,7 @@ def test_stop_sidecar_bridge_cleans_registry_entry_immediately(tmp_path, monkeyp
     monkeypatch.setattr(
         max_bootstrap,
         "_sidecar_launch_contract",
-        {"registry_dir": str(reg_dir), "readiness_selector": {"dcc_type": "3dsmax", "instance_id": None}},
+        {"registry_dir": str(reg_dir), "readiness_selector": {"dcc_type": "3dsmax", "instance_id": "abc"}},
     )
     monkeypatch.setattr(max_bootstrap, "_stop_embedded_server_if_loaded", lambda: None)
     monkeypatch.setattr(max_bootstrap, "_uninstall_embedded_pump", lambda: None)
@@ -1728,6 +1737,23 @@ def test_stop_sidecar_bridge_cleans_registry_entry_immediately(tmp_path, monkeyp
 
     max_bootstrap.stop_sidecar_bridge()
 
-    remaining = json.loads(services_path.read_text(encoding="utf-8"))
-    assert [entry["dcc_type"] for entry in remaining] == ["__gateway__"]
-    assert not sentinel.exists()
+    # The adapter must not touch the shared registry file or our sentinel:
+    # Core owns removal through its lock-protected write transaction.
+    assert json.loads(services_path.read_text(encoding="utf-8")) == original_entries
+    assert sentinel.exists()
+
+
+def test_stop_sidecar_bridge_does_not_call_registry_helpers(monkeypatch):
+    """No unlocked registry cleanup helper may be invoked on shutdown."""
+    from dcc_mcp_3dsmax import max_bootstrap
+
+    assert not hasattr(max_bootstrap, "_cleanup_sidecar_registry_entry")
+
+    monkeypatch.setattr(max_bootstrap, "_sidecar_process", None)
+    monkeypatch.setattr(max_bootstrap, "_sidecar_launch_contract", None)
+    monkeypatch.setattr(max_bootstrap, "_stop_embedded_server_if_loaded", lambda: None)
+    monkeypatch.setattr(max_bootstrap, "_uninstall_embedded_pump", lambda: None)
+    monkeypatch.setattr(max_bootstrap, "stop_qt_bridge", lambda: None)
+    monkeypatch.setattr(max_bootstrap, "stop_bridge", lambda: None)
+
+    max_bootstrap.stop_sidecar_bridge()
