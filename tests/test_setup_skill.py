@@ -26,9 +26,8 @@ def test_startup_script_starts_runtime_from_checkout(tmp_path):
 
     assert "sys.path.insert(0, path)" in text
     assert "DCC_MCP_3DSMAX_ROOT" in text
-    assert "dcc_mcp_3dsmax.install_menu()" in text
-    assert "dcc_mcp_3dsmax.install_shutdown_callback()" in text
-    assert "dcc_mcp_3dsmax.main()" in text
+    assert "inspect.signature(dcc_mcp_3dsmax.main).parameters" in text
+    assert "dcc_mcp_3dsmax.main(strict_ui=True)" in text
     assert "capture_bootstrap_errors" in text
     assert "DCC_MCP_GATEWAY_PORT" not in text
 
@@ -116,3 +115,124 @@ def test_install_package_uses_uv_for_embedded_python(tmp_path, monkeypatch):
     setup.install_package(maxpy, "local", tmp_path, skip_install=False)
 
     assert commands == [(["C:/tools/uv.exe", "pip", "install", "--python", str(maxpy), "-e", "."], tmp_path)]
+
+
+def _extract_embedded_python(maxscript_text):
+    import ast
+
+    lines = []
+    for raw_line in maxscript_text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("py += "):
+            lines.append(ast.literal_eval(stripped[len("py += ") :]))
+    return "".join(lines)
+
+
+def _write_dist(root, module_name, dist_name, version):
+    pkg_dir = root / module_name
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    dist_info = root / "{}-{}.dist-info".format(dist_name.replace("-", "_"), version)
+    dist_info.mkdir(parents=True, exist_ok=True)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: {}\nVersion: {}\n".format(dist_name, version),
+        encoding="utf-8",
+    )
+
+
+def test_pypi_skip_install_hook_supports_legacy_adapter_without_strict_ui(tmp_path, monkeypatch):
+    import contextlib
+    import sys
+    import types
+
+    setup = _load_setup_module()
+    startup_dir = tmp_path / "startup"
+    out_dir = tmp_path / "out"
+    setup.write_startup_hook(
+        startup_dir=startup_dir,
+        out_dir=out_dir,
+        source="pypi",
+        repo_root=tmp_path,
+        skip_startup_hook=True,
+    )
+    python_code = _extract_embedded_python((out_dir / setup.STARTUP_SCRIPT_NAME).read_text(encoding="utf-8"))
+
+    pkg_root = tmp_path / "site"
+    _write_dist(pkg_root, "dcc_mcp_core", "dcc-mcp-core", "0.22.2")
+    _write_dist(pkg_root, "dcc_mcp_server", "dcc-mcp-server", "0.22.2")
+    _write_dist(pkg_root, "dcc_mcp_3dsmax", "dcc-mcp-3dsmax", "0.2.19")
+
+    calls = []
+    core_mod = types.ModuleType("dcc_mcp_core")
+    core_mod.__file__ = str(pkg_root / "dcc_mcp_core" / "__init__.py")
+
+    @contextlib.contextmanager
+    def _capture(*args, **kwargs):
+        yield
+
+    core_mod.capture_bootstrap_errors = _capture
+    server_mod = types.ModuleType("dcc_mcp_server")
+    server_mod.__file__ = str(pkg_root / "dcc_mcp_server" / "__init__.py")
+    adapter_mod = types.ModuleType("dcc_mcp_3dsmax")
+    adapter_mod.install_menu = lambda: calls.append("install_menu")
+    adapter_mod.install_shutdown_callback = lambda: calls.append("install_shutdown_callback")
+    adapter_mod.main = lambda: calls.append("main")
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setitem(sys.modules, "dcc_mcp_core", core_mod)
+    monkeypatch.setitem(sys.modules, "dcc_mcp_server", server_mod)
+    monkeypatch.setitem(sys.modules, "dcc_mcp_3dsmax", adapter_mod)
+
+    exec(compile(python_code, "<setup-hook>", "exec"), {"__name__": "__main__"})
+
+    assert calls == ["install_menu", "install_shutdown_callback", "main"]
+
+
+def test_pypi_skip_install_hook_uses_strict_ui_on_new_adapter(tmp_path, monkeypatch):
+    import contextlib
+    import sys
+    import types
+
+    setup = _load_setup_module()
+    out_dir = tmp_path / "out"
+    setup.write_startup_hook(
+        startup_dir=tmp_path / "startup",
+        out_dir=out_dir,
+        source="pypi",
+        repo_root=tmp_path,
+        skip_startup_hook=True,
+    )
+    python_code = _extract_embedded_python((out_dir / setup.STARTUP_SCRIPT_NAME).read_text(encoding="utf-8"))
+
+    pkg_root = tmp_path / "site"
+    _write_dist(pkg_root, "dcc_mcp_core", "dcc-mcp-core", "0.22.2")
+    _write_dist(pkg_root, "dcc_mcp_server", "dcc-mcp-server", "0.22.2")
+
+    calls = []
+    core_mod = types.ModuleType("dcc_mcp_core")
+    core_mod.__file__ = str(pkg_root / "dcc_mcp_core" / "__init__.py")
+
+    @contextlib.contextmanager
+    def _capture(*args, **kwargs):
+        yield
+
+    core_mod.capture_bootstrap_errors = _capture
+    server_mod = types.ModuleType("dcc_mcp_server")
+    server_mod.__file__ = str(pkg_root / "dcc_mcp_server" / "__init__.py")
+    adapter_mod = types.ModuleType("dcc_mcp_3dsmax")
+    adapter_mod.install_menu = lambda: calls.append("install_menu")
+    adapter_mod.install_shutdown_callback = lambda: calls.append("install_shutdown_callback")
+
+    def _new_main(*, strict_ui=False):
+        calls.append(("main", strict_ui))
+
+    adapter_mod.main = _new_main
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setitem(sys.modules, "dcc_mcp_core", core_mod)
+    monkeypatch.setitem(sys.modules, "dcc_mcp_server", server_mod)
+    monkeypatch.setitem(sys.modules, "dcc_mcp_3dsmax", adapter_mod)
+
+    exec(compile(python_code, "<setup-hook>", "exec"), {"__name__": "__main__"})
+
+    assert calls == [("main", True)]
