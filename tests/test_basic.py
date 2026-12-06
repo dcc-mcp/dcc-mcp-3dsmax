@@ -1662,3 +1662,72 @@ def test_manual_main_recovers_from_shutdown_callback_failure(monkeypatch, capsys
     assert "dcc-mcp-3dsmax Max UI integration skipped: shutdown failed" in capsys.readouterr().out
     assert calls == ["dispatcher", "embedded", "qt", "sidecar"]
     assert result["sidecar_process"] is fake_process
+
+
+def test_install_shutdown_callback_skips_batch_mode(monkeypatch):
+    from dcc_mcp_3dsmax import menu
+
+    executions = []
+    monkeypatch.setattr(menu, "_runtime", lambda: types.SimpleNamespace(execute=executions.append))
+    monkeypatch.setattr(menu, "_is_batch_mode", lambda: True)
+
+    assert menu.install_shutdown_callback() is False
+    assert executions == []
+
+
+def test_stop_sidecar_bridge_cleans_registry_entry_immediately(tmp_path, monkeypatch):
+    from dcc_mcp_3dsmax import max_bootstrap
+
+    reg_dir = tmp_path / "reg"
+    locks_dir = reg_dir / "locks"
+    locks_dir.mkdir(parents=True)
+    sentinel = locks_dir / "3dsmax-abc.lock"
+    sentinel.write_text("", encoding="utf-8")
+    services_path = reg_dir / "services.json"
+    services_path.write_text(
+        json.dumps(
+            [
+                {
+                    "dcc_type": "3dsmax",
+                    "instance_id": "abc",
+                    "pid": 43210,
+                    "sentinel_path": str(sentinel),
+                },
+                {
+                    "dcc_type": "__gateway__",
+                    "instance_id": "gw-1",
+                    "pid": 99999,
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    class _FakeProc:
+        pid = 43210
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(max_bootstrap, "_sidecar_process", _FakeProc())
+    monkeypatch.setattr(
+        max_bootstrap,
+        "_sidecar_launch_contract",
+        {"registry_dir": str(reg_dir), "readiness_selector": {"dcc_type": "3dsmax", "instance_id": None}},
+    )
+    monkeypatch.setattr(max_bootstrap, "_stop_embedded_server_if_loaded", lambda: None)
+    monkeypatch.setattr(max_bootstrap, "_uninstall_embedded_pump", lambda: None)
+    monkeypatch.setattr(max_bootstrap, "stop_qt_bridge", lambda: None)
+    monkeypatch.setattr(max_bootstrap, "stop_bridge", lambda: None)
+
+    max_bootstrap.stop_sidecar_bridge()
+
+    remaining = json.loads(services_path.read_text(encoding="utf-8"))
+    assert [entry["dcc_type"] for entry in remaining] == ["__gateway__"]
+    assert not sentinel.exists()

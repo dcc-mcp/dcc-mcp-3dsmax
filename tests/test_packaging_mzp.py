@@ -1447,3 +1447,14 @@ def test_workflow_cannot_upload_mzp_before_real_python37_registration(workflow):
     python37_check = text.index("Smoke-check MZP payload with Python 3.7", python37_setup)
 
     assert modern < python37_setup < python37_check < upload
+
+
+def test_startup_script_defers_core_import_until_payload_is_on_sys_path():
+    text = (TEMPLATES_DIR / "dcc_mcp_3dsmax_startup.ms").read_text(encoding="utf-8")
+
+    # Top-level startup must not import dcc_mcp_core before bundled payload is added to sys.path,
+    # and must evict stale host-embedded dcc_mcp_core modules when using the bundled payload.
+    prepend_idx = text.index("def _prepend(paths):")
+    assert "from dcc_mcp_core" not in text[:prepend_idx]
+    assert "del sys.modules[_mod_name]" in text
+    assert text.index("sys.path.insert(0, str(pkg))") < text.index("from dcc_mcp_core.install_lifecycle import safe_remove_tree")
