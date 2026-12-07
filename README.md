@@ -101,39 +101,65 @@ every step so multiple installed 3ds Max versions cannot be confused:
 ```powershell
 $dccPath = "C:\Program Files\Autodesk\3ds Max 2025"
 $pythonExe = "C:\Program Files\Autodesk\3ds Max 2025\3dsmaxpy.exe"
+$coreFloor = [version]'0.22.2'
+
+# Check the version SPECIFIER, not just whether the string mentions 0.22.2.
+# A range such as >=0.20.24,<0.22.2 must be rejected even though it contains
+# "0.22.2" as its excluded upper bound.
+function Test-CoreBaseline($adapter, [version]$floor) {
+    $min = [version]$adapter.min_core_version
+    if ($min -lt $floor) { return $false }
+    foreach ($clause in ([string]$adapter.core_requirement -split ',')) {
+        if ($clause -match '^\s*(>|<|>=|<=|==|!=)\s*(\d+(\.\d+){1,3})\s*$') {
+            $op = $Matches[1]; $bound = [version]$Matches[2]
+            if ($op -eq '<' -and $bound -le $floor) { return $false }
+            if ($op -eq '<=' -and $bound -lt $floor) { return $false }
+            if ($op -eq '==' -and $bound -lt $floor) { return $false }
+        }
+    }
+    return $true
+}
 
 dccmcp discover --dcc-type 3dsmax
 $plan = dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json | ConvertFrom-Json
-# Fail closed unless the plan resolves the adapter to the Core baseline.
-$req = $plan.adapter.core_requirement
-if ($req -notmatch '0\.22\.2' -and
-    [version]$plan.adapter.min_core_version -lt [version]'0.22.2') {
-    throw "Adapter $($plan.adapter.version) resolves Core below 0.22.2 ($req); do not install."
+if (-not (Test-CoreBaseline $plan.adapter $coreFloor)) {
+    throw "Adapter $($plan.adapter.version) resolves Core $($plan.adapter.core_requirement) below $coreFloor; do not install."
 }
 dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json --execute
 dccmcp verify --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json
 ```
 
 `install` without `--execute` only produces a plan; `--execute` performs the
-package install with consent gating. The example aborts before `--execute` when
-the plan's adapter is pinned below the `0.22.2` Core baseline (for example the
-published `0.2.19` release pins `>=0.20.24,<0.21.0`); obtain an adapter release
-that meets the baseline instead of proceeding. Follow the plan's `next_steps`,
-including any host-side setup it reports.
+package install with consent gating. The example aborts before `--execute`
+unless the plan's adapter declares a Core range that actually **admits**
+`0.22.2` — both `min_core_version` and every upper bound are checked. The
+currently published `0.2.19` release pins `>=0.20.24,<0.21.0` and fails this
+check, as does a range like `>=0.20.24,<0.22.2`; use a release whose Core
+requirement admits `0.22.2` instead of proceeding. Follow the plan's
+`next_steps`, including any host-side setup it reports.
 
 `verify` checks the installed package with `--python`, but selects the live
 instance by DCC type. With several 3ds Max versions installed, a different
-running instance can satisfy the readiness probe. Before trusting the verdict,
-list live instances and confirm the reported `instance_id` and `pid` belong to
-the intended 3ds Max process started from `$dccPath`:
+running instance can satisfy the readiness probe, and the `verify` report does
+not name the instance it probed. List live instances, confirm the matching
+entry's `instance_id` and `pid` belong to the intended 3ds Max process started
+from `$dccPath`, then probe **that exact instance** with `wait-ready --instance-id`:
 
 ```powershell
-dccmcp list
-# Confirm the 3dsmax entry's pid belongs to $dccPath before trusting verify.
+$instances = dccmcp list --output json | ConvertFrom-Json
+$target = @($instances.instances | Where-Object {
+    $_.dcc_type -eq '3dsmax' -and $_.pid -eq $expectedPid  # pid of the host started from $dccPath
+})
+if ($target.Count -ne 1) { throw "Expected one 3dsmax instance from `$dccPath; found $($target.Count)." }
+$instanceId = $target[0].instance_id
+dccmcp wait-ready --dcc-type 3dsmax --instance-id $instanceId --output json
 ```
 
-Connect agents to `http://127.0.0.1:9765/mcp` only when the verification report
-shows `directly_usable=true` **and** the live instance is the one installed above.
+The `wait-ready` report echoes the probed `instance_id` under its `instance`
+field and reports `ready=true` only when no required readiness field is
+missing. Connect agents to `http://127.0.0.1:9765/mcp` only when `verify`
+shows `directly_usable=true` **and** `wait-ready` confirms `ready=true` for the
+target instance id.
 
 ### Host-side supplement
 
@@ -181,20 +207,24 @@ Please install and verify dcc-mcp-3dsmax with the official dccmcp CLI.
    confused with another instance.
 3. Run `dccmcp discover --dcc-type 3dsmax`, then
    `dccmcp install --dcc-type 3dsmax --dcc-path DCC_PATH --python PYTHON_EXE --json`
-   to inspect the machine-readable plan. Inspect the plan's
-   `adapter.core_requirement` and `adapter.min_core_version`; stop if neither
-   admits `dcc-mcp-core>=0.22.2` (the published `0.2.19` release and current
-   install feed resolve an older Core). Ask before adding `--execute` to
-   perform the install.
+   to inspect the machine-readable plan. Evaluate the version **specifier** in
+   `adapter.core_requirement` together with `adapter.min_core_version`: the
+   range must actually admit `dcc-mcp-core==0.22.2`. Reject names that merely
+   contain the text (for example `>=0.20.24,<0.22.2`, which excludes it). The
+   published `0.2.19` release and current install feed resolve an older Core,
+   so stop rather than install them. Ask before adding `--execute`.
 4. Follow the plan's `next_steps`. If it includes `read-install-instructions`,
    read the adapter `install.md` and complete the host-side startup setup.
 5. Run `dccmcp verify --dcc-type 3dsmax --dcc-path DCC_PATH --python PYTHON_EXE --json`
-   with the SAME `--dcc-path` and `--python` used at install time. `verify`
-   probes the first routable instance for the DCC type, so also run `dccmcp list`
-   and confirm the reported 3dsmax instance id and pid belong to the 3ds Max
-   process started from DCC_PATH before trusting the verdict. Only
-   `verify.directly_usable=true` on that instance proves typed tools are
-   callable.
+   with the SAME `--dcc-path` and `--python` used at install time. `verify` checks
+   the package with that interpreter but probes the first routable instance for
+   the DCC type and does not report which one it probed. Use `dccmcp list` to
+   find the 3dsmax instance whose id and pid belong to the process started from
+   DCC_PATH, then run
+   `dccmcp wait-ready --dcc-type 3dsmax --instance-id <that-id> --output json`
+   and require `ready=true` with the echoed `instance.instance_id` matching that
+   id. Only that result together with `verify.directly_usable=true` proves the
+   intended instance can call typed tools.
 6. Configure the MCP host for http://127.0.0.1:9765/mcp only after verification.
 ```
 
