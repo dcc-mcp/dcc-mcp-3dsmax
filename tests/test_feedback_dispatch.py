@@ -41,6 +41,21 @@ def test_documented_install_surfaces_use_feedback_forwarder_floor():
         assert expected_server in text.replace(" ", "")
 
 
+def test_readme_cli_install_guards_core_baseline_and_live_instance_identity():
+    """CLI examples must fail closed on an old adapter and bind the live host."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    # The published 0.2.19 artifact and the online catalog still pin an older
+    # Core; the documented plan check must reject them before --execute.
+    assert "core_requirement" in text
+    assert "min_core_version" in text
+    assert "0.22.2" in text
+
+    # verify selects by DCC type alone, so docs must require an identity check.
+    assert "dccmcp list" in text
+    assert "instance_id" in text
+
+
 def test_adapter_registration_does_not_override_core_feedback_forwarder():
     """The shared Core registration remains the only feedback tool owner."""
     from dcc_mcp_3dsmax import _registration

@@ -47,6 +47,11 @@ automation. This adapter requires `dcc-mcp-core>=0.22.2` and
 `dcc-mcp-server>=0.22.2`; pair that Core baseline with the `dccmcp` 0.23.x
 release line. Installing Core itself does not provide the `dccmcp` command.
 
+The CLI install feed and the published adapter may still offer an older release
+that resolves a Core below this baseline. Always check the plan before
+executing it; do not install an adapter whose declared Core requirement is
+below `0.22.2`.
+
 ### Install the standard CLI
 
 If `dccmcp` is missing, obtain user consent before installing the official
@@ -98,16 +103,37 @@ $dccPath = "C:\Program Files\Autodesk\3ds Max 2025"
 $pythonExe = "C:\Program Files\Autodesk\3ds Max 2025\3dsmaxpy.exe"
 
 dccmcp discover --dcc-type 3dsmax
-dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json
+$plan = dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json | ConvertFrom-Json
+# Fail closed unless the plan resolves the adapter to the Core baseline.
+$req = $plan.adapter.core_requirement
+if ($req -notmatch '0\.22\.2' -and
+    [version]$plan.adapter.min_core_version -lt [version]'0.22.2') {
+    throw "Adapter $($plan.adapter.version) resolves Core below 0.22.2 ($req); do not install."
+}
 dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json --execute
 dccmcp verify --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json
 ```
 
 `install` without `--execute` only produces a plan; `--execute` performs the
-package install with consent gating. Follow the plan's `next_steps`, including
-any host-side setup it reports. After a successful install, connect agents to
-`http://127.0.0.1:9765/mcp` only when the verification report shows
-`directly_usable=true`.
+package install with consent gating. The example aborts before `--execute` when
+the plan's adapter is pinned below the `0.22.2` Core baseline (for example the
+published `0.2.19` release pins `>=0.20.24,<0.21.0`); obtain an adapter release
+that meets the baseline instead of proceeding. Follow the plan's `next_steps`,
+including any host-side setup it reports.
+
+`verify` checks the installed package with `--python`, but selects the live
+instance by DCC type. With several 3ds Max versions installed, a different
+running instance can satisfy the readiness probe. Before trusting the verdict,
+list live instances and confirm the reported `instance_id` and `pid` belong to
+the intended 3ds Max process started from `$dccPath`:
+
+```powershell
+dccmcp list
+# Confirm the 3dsmax entry's pid belongs to $dccPath before trusting verify.
+```
+
+Connect agents to `http://127.0.0.1:9765/mcp` only when the verification report
+shows `directly_usable=true` **and** the live instance is the one installed above.
 
 ### Host-side supplement
 
@@ -155,13 +181,20 @@ Please install and verify dcc-mcp-3dsmax with the official dccmcp CLI.
    confused with another instance.
 3. Run `dccmcp discover --dcc-type 3dsmax`, then
    `dccmcp install --dcc-type 3dsmax --dcc-path DCC_PATH --python PYTHON_EXE --json`
-   to inspect the machine-readable plan. Ask before adding `--execute` to
+   to inspect the machine-readable plan. Inspect the plan's
+   `adapter.core_requirement` and `adapter.min_core_version`; stop if neither
+   admits `dcc-mcp-core>=0.22.2` (the published `0.2.19` release and current
+   install feed resolve an older Core). Ask before adding `--execute` to
    perform the install.
 4. Follow the plan's `next_steps`. If it includes `read-install-instructions`,
    read the adapter `install.md` and complete the host-side startup setup.
 5. Run `dccmcp verify --dcc-type 3dsmax --dcc-path DCC_PATH --python PYTHON_EXE --json`
-   with the SAME `--dcc-path` and `--python` used at install time. Only
-   `verify.directly_usable=true` proves typed tools are callable.
+   with the SAME `--dcc-path` and `--python` used at install time. `verify`
+   probes the first routable instance for the DCC type, so also run `dccmcp list`
+   and confirm the reported 3dsmax instance id and pid belong to the 3ds Max
+   process started from DCC_PATH before trusting the verdict. Only
+   `verify.directly_usable=true` on that instance proves typed tools are
+   callable.
 6. Configure the MCP host for http://127.0.0.1:9765/mcp only after verification.
 ```
 
