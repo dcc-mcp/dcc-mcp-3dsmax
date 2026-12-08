@@ -51,15 +51,21 @@ def test_readme_cli_install_guards_core_baseline_and_live_instance_identity():
     assert "min_core_version" in text
     assert "0.22.2" in text
 
-    # A substring / floor-only check lets >=0.20.24,<0.22.2 pass. The docs must
-    # evaluate every upper bound so an excluded baseline is rejected too.
-    upper_bound_checks = [line for line in text.splitlines() if "'<'" in line or '"<"' in line]
-    assert upper_bound_checks, "README preflight must reject upper bounds that exclude the Core floor"
+    # A substring / floor-only check admits several bypasses. The documented
+    # preflight must require an explicit inclusive lower bound and reject
+    # !=0.22.2, exclusive lower bounds, and upper bounds at/below the floor.
+    assert "'>='" in text
+    assert "'!='" in text
+    assert "$lower" in text
+    assert "-ge $floor" in text
+    assert "adapter.min_core_version" in text
 
     # verify selects by DCC type alone and omits the probed instance from its
-    # report, so docs must probe the intended instance_id explicitly.
+    # report, so docs must probe the intended instance_id explicitly. In
+    # sidecar mode pid is the sidecar, while host_pid is the watched 3ds Max.
     assert "dccmcp list" in text
     assert "instance_id" in text
+    assert "host_pid" in text
     assert "wait-ready" in text
     assert "--instance-id" in text
 
