@@ -1315,6 +1315,8 @@ def _run_target_owned_pip_command(
     worker = (
         _PACKAGE_RECORD_WORKER
         + r"""
+import subprocess as _pip_subprocess
+
 token_path = sys.argv[1]
 before_token = os.lstat(token_path)
 if not os.path.isfile(token_path) or before_token.st_nlink != 1 or getattr(before_token, "st_file_attributes", 0) & 0x400:
@@ -1338,10 +1340,16 @@ if ownership.get("package_identity") not in (worker_identity, {"interpreter": wo
     raise SystemExit(91)
 if fingerprints() != ownership.get("before"):
     raise SystemExit(92)
-from pip._internal.cli.main import main as pip_main
-result = pip_main(json.loads(sys.argv[3]))
-if result:
-    raise SystemExit(int(result))
+_arguments = json.loads(sys.argv[3])
+_pip_result = _pip_subprocess.run(
+    [sys.executable, "-m", "pip"] + list(_arguments),
+    stdout=_pip_subprocess.PIPE,
+    stderr=_pip_subprocess.PIPE,
+    universal_newlines=True,
+)
+if _pip_result.returncode:
+    sys.stderr.write(_pip_result.stderr or "")
+    raise SystemExit(int(_pip_result.returncode))
 after = fingerprints()
 if after != ownership.get("after"):
     raise SystemExit(93)
@@ -1358,8 +1366,13 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
             timeout=300,
         )
         observed = json.loads(completed.stdout.strip().splitlines()[-1])
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError, json.JSONDecodeError):
-        raise RuntimeError("target package mutation failed")
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError, json.JSONDecodeError) as error:
+        stderr = getattr(error, "stderr", None)
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+        detail = str(stderr or "").strip()[:1024]
+        message = "target package mutation failed"
+        raise RuntimeError(message + (": " + detail if detail else ""))
     if not isinstance(observed, dict):
         raise RuntimeError("target package mutation result unavailable")
 

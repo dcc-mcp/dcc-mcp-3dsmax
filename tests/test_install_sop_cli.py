@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import inspect
 import json
 import os
 import shutil
@@ -2862,6 +2863,45 @@ def test_target_worker_keeps_owner_token_through_actual_pip_boundary(tmp_path: P
             cli._require_snapshot_current(token_path, token_snapshot)
         finally:
             cli._remove_owned_file(token_path, token_snapshot)
+
+
+def test_target_worker_uses_standard_python_m_pip_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker calls ``python -m pip`` and never imports a private pip API."""
+    cli = _install_cli()
+    assert "pip._internal" not in inspect.getsource(cli._run_target_owned_pip_command)
+
+    real_run = cli.subprocess.run
+    worker_sources = []
+
+    def capture_worker(command, *args, **kwargs):
+        if isinstance(command, list) and "-c" in command:
+            source = command[command.index("-c") + 1]
+            if "_pip_subprocess.run(" in source:
+                worker_sources.append(source)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(cli.subprocess, "run", capture_worker)
+
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    with cli._package_ownership(ctx) as mutex:
+        current = cli._snapshot_package_state(ctx)["fingerprints"]
+        token, token_snapshot = cli._write_package_commit_token(ctx, mutex, current, current)
+        token_path = cli._package_commit_path(mutex)
+        try:
+            cli._run_target_owned_pip_command(
+                ctx,
+                ["list", "--disable-pip-version-check", "--format", "freeze"],
+                token_path,
+                token,
+            )
+            cli._require_snapshot_current(token_path, token_snapshot)
+        finally:
+            cli._remove_owned_file(token_path, token_snapshot)
+
+    assert worker_sources
+    assert "[sys.executable, \"-m\", \"pip\"]" in worker_sources[0]
 
 
 def test_install_worker_captures_first_full_fingerprint_before_return(
