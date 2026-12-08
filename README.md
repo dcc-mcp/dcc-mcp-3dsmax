@@ -103,65 +103,106 @@ $dccPath = "C:\Program Files\Autodesk\3ds Max 2025"
 $pythonExe = "C:\Program Files\Autodesk\3ds Max 2025\3dsmaxpy.exe"
 $coreFloor = [version]'0.22.2'
 
-# Admit the floor ONLY if the specifier actually contains it: require an
-# explicit inclusive lower bound >=0.22.2 and reject any clause that excludes
-# it (!=0.22.2, >0.22.2, <0.22.2, ==<floor>, malformed text). A high
-# min_core_version alone does not prove the declared range admits 0.22.2.
+# The specifier must be satisfiable AND must not admit a Core below the
+# floor. Reject contradictory ranges such as >=0.22.3,==0.22.2 and malformed
+# clauses; a high min_core_version alone does not prove the range is safe.
 function Test-CoreBaseline($adapter, [version]$floor) {
     if (-not $adapter.min_core_version) { return $false }
     if ([version]$adapter.min_core_version -lt $floor) { return $false }
-    $lower = $null
-    foreach ($clause in ([string]$adapter.core_requirement -split ',')) {
-        if ($clause -match '^\s*(>=|<=|==|!=|>|<)\s*(\d+(\.\d+){1,3})\s*$') {
-            $op = $Matches[1]; $bound = [version]$Matches[2]
-            switch ($op) {
-                '>=' { if ($null -eq $lower -or $bound -gt $lower) { $lower = $bound } }
-                '>'  { if ($bound -le $floor) { return $false }; if ($null -eq $lower -or $bound -gt $lower) { $lower = $bound } }
-                '==' { if ($bound -ne $floor) { return $false }; $lower = $bound }
-                '!=' { if ($bound -eq $floor) { return $false } }
-                '<'  { if ($bound -le $floor) { return $false } }
-                '<=' { if ($bound -lt $floor) { return $false } }
+    $clauses = @()
+    foreach ($part in ([string]$adapter.core_requirement -split ',')) {
+        if ($part -match '^\s*(>=|<=|==|!=|>|<)\s*(\d+(\.\d+){1,3})\s*$') {
+            $clauses += @{ op = $Matches[1]; ver = [version]$Matches[2] }
+        } else { return $false }
+    }
+    if ($clauses.Count -eq 0) { return $false }
+    function Next-Version([version]$v) {
+        $b = $(if ($v.Build -ge 0) { $v.Build } else { 0 })
+        $r = $(if ($v.Revision -ge 0) { $v.Revision } else { 0 })
+        if ($r -gt 0) { return [version]"$($v.Major).$($v.Minor).$b.$($r+1)" }
+        if ($b -gt 0) { return [version]"$($v.Major).$($v.Minor).$($b+1)" }
+        return [version]"$($v.Major).$($v.Minor+1).0"
+    }
+    function Prev-Version([version]$v) {
+        $b = $(if ($v.Build -ge 0) { $v.Build } else { 0 })
+        $r = $(if ($v.Revision -ge 0) { $v.Revision } else { 0 })
+        if ($r -gt 0) { return [version]"$($v.Major).$($v.Minor).$b.$($r-1)" }
+        if ($b -gt 0) { return [version]"$($v.Major).$($v.Minor).$($b-1)" }
+        if ($v.Minor -gt 0) { return [version]"$($v.Major).$($v.Minor-1).9999" }
+        return [version]'0.0.0'
+    }
+    $candidates = @($floor, (Prev-Version $floor), (Next-Version $floor))
+    foreach ($c in $clauses) { $candidates += $c.ver; $candidates += (Next-Version $c.ver); $candidates += (Prev-Version $c.ver) }
+    $admitsFloorOrHigher = $false
+    foreach ($cand in ($candidates | Sort-Object -Unique)) {
+        $ok = $true
+        foreach ($clause in $clauses) {
+            $pass = switch ($clause.op) {
+                '>=' { $cand -ge $clause.ver }
+                '>'  { $cand -gt $clause.ver }
+                '<=' { $cand -le $clause.ver }
+                '<'  { $cand -lt $clause.ver }
+                '==' { $cand -eq $clause.ver }
+                '!=' { $cand -ne $clause.ver }
             }
-        } elseif ($clause.Trim()) {
-            return $false  # unknown or malformed clause: fail closed
+            if (-not $pass) { $ok = $false; break }
+        }
+        if ($ok) {
+            if ($cand -lt $floor) { return $false }  # would resolve a below-floor Core
+            $admitsFloorOrHigher = $true
         }
     }
-    return ($null -ne $lower -and $lower -ge $floor)
+    return $admitsFloorOrHigher
 }
 
 dccmcp discover --dcc-type 3dsmax
-$plan = dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json | ConvertFrom-Json
+$installArgs = @('--dcc-type', '3dsmax', '--dcc-path', $dccPath, '--python', $pythonExe, '--no-update-maintenance', '--json')
+$plan = dccmcp install @installArgs | ConvertFrom-Json
 if (-not (Test-CoreBaseline $plan.adapter $coreFloor)) {
     throw "Adapter $($plan.adapter.version) resolves Core $($plan.adapter.core_requirement) below $coreFloor; do not install."
 }
-dccmcp install --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json --execute
+# Pin the exact version and artifact from the reviewed plan so --execute
+# cannot re-resolve a different catalog entry between plan and execution.
+$adapterVersion = [string]$plan.adapter.version
+$artifactSha256 = [string]$plan.adapter.install.sha256
+$execute = dccmcp install @installArgs --version $adapterVersion --execute | ConvertFrom-Json
+if ([string]$execute.adapter.version -ne $adapterVersion -or
+    [string]$execute.adapter.install.sha256 -ne $artifactSha256) {
+    throw "Executed adapter/artifact differs from the reviewed plan; verify the install before connecting."
+}
 dccmcp verify --dcc-type 3dsmax --dcc-path $dccPath --python $pythonExe --json
 ```
 
 `install` without `--execute` only produces a plan; `--execute` performs the
-package install with consent gating. The example aborts before `--execute`
-unless the plan's adapter declares a Core range that genuinely **admits**
-`0.22.2`: it requires an explicit `>=0.22.2` lower bound and rejects
-`!=0.22.2`, `>0.22.2`, an upper bound at or below the floor, malformed text,
-and a high `min_core_version` that disagrees with the specifier. The currently
-published `0.2.19` release pins `>=0.20.24,<0.21.0` and fails, as do
-`>=0.20.24,<0.22.2` and `>=0.22.2,!=0.22.2,<0.23.0`. Because the online
-catalog and the published adapter are still below the baseline, stop instead
-of installing until a compliant release and catalog entry exist. Follow the
-plan's `next_steps`, including any host-side setup it reports.
+package install with consent gating. The check above rejects contradictory
+specifiers (for example `>=0.22.3,==0.22.2`), any range that could resolve a
+Core below `0.22.2`, and malformed text. The example then pins the reviewed
+plan's exact `version` and `sha256` on `--execute` and compares the execution
+report, so a catalog refresh cannot swap the artifact between planning and
+installation. The currently published `0.2.19` release pins
+`>=0.20.24,<0.21.0` and fails this check; because the online catalog and PyPI
+still select it, stop rather than install until a compliant release and
+catalog entry exist. Follow the plan's `next_steps`, including any host-side
+setup it reports.
 
 `verify` checks the installed package with `--python`, but selects the live
 instance by DCC type. With several 3ds Max versions installed, a different
 running instance can satisfy the readiness probe, and the `verify` report does
 not name the instance it probed. In sidecar mode `pid` identifies the sidecar
-companion process; the watched 3ds Max host is `host_pid`. List live instances,
-match `host_pid` to the process started from `$dccPath`, then probe **that
-instance id**:
+companion process; the watched 3ds Max host is `host_pid`. Derive the host PID
+from the process whose executable lives under `$dccPath`, match that
+`host_pid` in `dccmcp list`, then probe **that instance id**:
 
 ```powershell
+$root = [System.IO.Path]::GetFullPath($dccPath).TrimEnd('\')
+$expectedHostPid = @(Get-CimInstance Win32_Process -Filter "Name = '3dsmax.exe'" | Where-Object {
+    $_.ExecutablePath -and
+    [System.IO.Path]::GetFullPath($_.ExecutablePath).StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)
+} | ForEach-Object { $_.ProcessId })
+if ($expectedHostPid.Count -ne 1) { throw "Expected one 3dsmax.exe under `$dccPath; found $($expectedHostPid.Count)." }
 $instances = dccmcp list --output json | ConvertFrom-Json
 $target = @($instances.instances | Where-Object {
-    $_.dcc_type -eq '3dsmax' -and $_.host_pid -eq $expectedHostPid  # 3dsmax.exe started from $dccPath
+    $_.dcc_type -eq '3dsmax' -and $_.host_pid -eq $expectedHostPid[0]
 })
 if ($target.Count -ne 1) { throw "Expected one 3dsmax instance from `$dccPath; found $($target.Count)." }
 $instanceId = $target[0].instance_id
@@ -220,20 +261,23 @@ Please install and verify dcc-mcp-3dsmax with the official dccmcp CLI.
    confused with another instance.
 3. Run `dccmcp discover --dcc-type 3dsmax`, then
    `dccmcp install --dcc-type 3dsmax --dcc-path DCC_PATH --python PYTHON_EXE --json`
-   to inspect the machine-readable plan. Inspect `adapter.core_requirement` with
-   the checks above: require an explicit `>=0.22.2` lower bound and reject
-   `!=0.22.2`, `>0.22.2`, an upper bound at or below the floor, malformed text,
-   or a `min_core_version` that does not match. The published `0.2.19` release
-   and current install feed resolve an older Core, so stop rather than install
-   them. Ask before adding `--execute`.
+   to inspect the machine-readable plan. Evaluate `adapter.core_requirement` and
+   `adapter.min_core_version` with the satisfiability check above: reject ranges
+   that cannot resolve any Core, ranges that admit a Core below `0.22.2`, and
+   malformed constraints. The published `0.2.19` release and current install
+   feed resolve an older Core, so stop rather than install them. Ask before
+   adding `--execute`; when executing, pass `--version <plan version>` and
+   confirm the execution report's adapter version and artifact `sha256` match
+   the reviewed plan so a catalog refresh cannot swap the artifact.
 4. Follow the plan's `next_steps`. If it includes `read-install-instructions`,
    read the adapter `install.md` and complete the host-side startup setup.
 5. Run `dccmcp verify --dcc-type 3dsmax --dcc-path DCC_PATH --python PYTHON_EXE --json`
    with the SAME `--dcc-path` and `--python` used at install time. `verify` checks
    the package with that interpreter but probes the first routable instance for
-   the DCC type and does not report which one it probed. Use `dccmcp list` and
-   match the 3dsmax instance's `host_pid` (the watched host; `pid` is the sidecar
-   companion) to the 3ds Max process started from DCC_PATH, then run
+   the DCC type and does not report which one it probed. Derive the host PID from
+   the `3dsmax.exe` whose executable path is under DCC_PATH (in sidecar mode
+   `host_pid` is the watched host, `pid` is the sidecar companion). Use
+   `dccmcp list` to match that `host_pid`, then run
    `dccmcp wait-ready --dcc-type 3dsmax --instance-id <that-id> --output json`
    and require `ready=true` with the echoed `instance.instance_id` matching that
    id. Only that result together with `verify.directly_usable=true` proves the

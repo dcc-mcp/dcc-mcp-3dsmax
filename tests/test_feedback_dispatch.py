@@ -51,21 +51,25 @@ def test_readme_cli_install_guards_core_baseline_and_live_instance_identity():
     assert "min_core_version" in text
     assert "0.22.2" in text
 
-    # A substring / floor-only check admits several bypasses. The documented
-    # preflight must require an explicit inclusive lower bound and reject
-    # !=0.22.2, exclusive lower bounds, and upper bounds at/below the floor.
-    assert "'>='" in text
-    assert "'!='" in text
-    assert "$lower" in text
-    assert "-ge $floor" in text
+    # A specifier must be satisfiable and must not admit a below-floor Core;
+    # a min-only or substring check admits contradictory ranges such as
+    # >=0.22.3,==0.22.2. The plan must also be pinned before --execute.
+    assert "$admitsFloorOrHigher" in text
+    assert "if ($cand -lt $floor) { return $false }" in text
+    assert "'=='" in text and "'!='" in text
     assert "adapter.min_core_version" in text
+    assert "--version $adapterVersion" in text
+    assert "adapter.install.sha256" in text
 
     # verify selects by DCC type alone and omits the probed instance from its
     # report, so docs must probe the intended instance_id explicitly. In
-    # sidecar mode pid is the sidecar, while host_pid is the watched 3ds Max.
+    # sidecar mode pid is the sidecar, while host_pid is the watched 3ds Max;
+    # the sample must actually derive the host PID from the install path.
     assert "dccmcp list" in text
     assert "instance_id" in text
     assert "host_pid" in text
+    assert "$expectedHostPid" in text
+    assert "Get-CimInstance Win32_Process" in text
     assert "wait-ready" in text
     assert "--instance-id" in text
 
