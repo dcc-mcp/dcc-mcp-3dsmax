@@ -2902,6 +2902,69 @@ def test_target_worker_uses_standard_python_m_pip_boundary(
 
     assert worker_sources
     assert "[sys.executable, \"-m\", \"pip\"]" in worker_sources[0]
+    # The worker's pip call must carry its own timeout so it reaps the child
+    # before the outer worker timeout can kill the worker and leave pip alive.
+    assert "timeout=_pip_timeout" in worker_sources[0]
+    assert "TimeoutExpired" in worker_sources[0]
+
+
+def test_target_worker_pip_timeout_precedes_worker_timeout() -> None:
+    """The inner pip timeout must be shorter than the outer worker timeout."""
+    cli = _install_cli()
+    assert cli._PIP_CHILD_TIMEOUT_SECONDS < cli._PIP_WORKER_TIMEOUT_SECONDS
+
+    with pytest.raises(ValueError, match="shorter than the worker timeout"):
+        cli._run_target_owned_pip_command(None, [], Path("unused"), "unused", pip_timeout=300.0, worker_timeout=300.0)
+
+
+def test_target_worker_timeout_reaps_real_pip_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end: the real worker kills and reaps a hanging pip on timeout.
+
+    A fake ``pip`` package hangs when run via ``python -m pip``. The worker's
+    inner timeout must terminate it and surface a clear error before
+    ``_run_target_owned_pip_command`` returns, so the caller can release the
+    package mutex with no pip process still mutating packages.
+    """
+    cli = _install_cli()
+    fake_pip = tmp_path / "fakepip" / "pip"
+    fake_pip.mkdir(parents=True)
+    child_pid = tmp_path / "pip-child.pid"
+    (fake_pip / "__init__.py").write_text("", encoding="utf-8")
+    (fake_pip / "__main__.py").write_text(
+        "import os,time\n"
+        "open(%r, 'w').write(str(os.getpid()))\n" % str(child_pid).replace("\\", "\\\\")
+        + "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fakepip"))
+
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    with cli._package_ownership(ctx) as mutex:
+        current = cli._snapshot_package_state(ctx)["fingerprints"]
+        token, token_snapshot = cli._write_package_commit_token(ctx, mutex, current, current)
+        token_path = cli._package_commit_path(mutex)
+        try:
+            with pytest.raises(RuntimeError, match="timed out"):
+                cli._run_target_owned_pip_command(
+                    ctx, ["list"], token_path, token, pip_timeout=1.0, worker_timeout=10.0
+                )
+        finally:
+            cli._remove_owned_file(token_path, token_snapshot)
+
+    pid = int(child_pid.read_text(encoding="utf-8"))
+    if os.name == "nt":
+        listing = subprocess.run(
+            ["tasklist", "/FI", "PID eq %d" % pid],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        ).stdout
+        assert str(pid) not in listing, "worker timed out but pip child still alive"
+    else:
+        with pytest.raises(OSError):
+            os.kill(pid, 0)
 
 
 def test_install_worker_captures_first_full_fingerprint_before_return(

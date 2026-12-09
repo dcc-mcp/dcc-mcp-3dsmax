@@ -1304,13 +1304,27 @@ def _run_pip_command(ctx: InstallContext, command: Sequence[str]) -> None:
     )
 
 
+_PIP_CHILD_TIMEOUT_SECONDS = 270.0
+_PIP_WORKER_TIMEOUT_SECONDS = 300.0
+
+
 def _run_target_owned_pip_command(
     ctx: InstallContext,
     command: Sequence[str],
     token_path: Path,
     token: str,
+    pip_timeout: float = _PIP_CHILD_TIMEOUT_SECONDS,
+    worker_timeout: float = _PIP_WORKER_TIMEOUT_SECONDS,
 ) -> None:
-    """Revalidate and mutate inside one target-interpreter process."""
+    """Revalidate and mutate inside one target-interpreter process.
+
+    The inner pip call owns a timeout shorter than the worker timeout so a hung
+    pip is terminated and reaped by the worker before the worker itself can be
+    killed. This guarantees no pip child survives after package ownership is
+    released.
+    """
+    if pip_timeout >= worker_timeout:
+        raise ValueError("pip timeout must be shorter than the worker timeout")
 
     worker = (
         _PACKAGE_RECORD_WORKER
@@ -1341,12 +1355,23 @@ if ownership.get("package_identity") not in (worker_identity, {"interpreter": wo
 if fingerprints() != ownership.get("before"):
     raise SystemExit(92)
 _arguments = json.loads(sys.argv[3])
-_pip_result = _pip_subprocess.run(
-    [sys.executable, "-m", "pip"] + list(_arguments),
-    stdout=_pip_subprocess.PIPE,
-    stderr=_pip_subprocess.PIPE,
-    universal_newlines=True,
-)
+_pip_timeout = float(sys.argv[4])
+try:
+    _pip_result = _pip_subprocess.run(
+        [sys.executable, "-m", "pip"] + list(_arguments),
+        stdout=_pip_subprocess.PIPE,
+        stderr=_pip_subprocess.PIPE,
+        universal_newlines=True,
+        timeout=_pip_timeout,
+    )
+except _pip_subprocess.TimeoutExpired as _expired:
+    # subprocess.run already terminated and reaped the pip child on timeout.
+    _pip_stderr = _expired.stderr or ""
+    if isinstance(_pip_stderr, bytes):
+        _pip_stderr = _pip_stderr.decode("utf-8", "replace")
+    sys.stderr.write(_pip_stderr)
+    sys.stderr.write("target pip command timed out after %s seconds" % _pip_timeout)
+    raise SystemExit(124)
 if _pip_result.returncode:
     sys.stderr.write(_pip_result.stderr or "")
     raise SystemExit(int(_pip_result.returncode))
@@ -1358,12 +1383,20 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
     )
     try:
         completed = subprocess.run(
-            [str(ctx.python_path), "-c", worker, str(token_path), token, json.dumps(list(command))],
+            [
+                str(ctx.python_path),
+                "-c",
+                worker,
+                str(token_path),
+                token,
+                json.dumps(list(command)),
+                str(pip_timeout),
+            ],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             universal_newlines=True,
-            timeout=300,
+            timeout=worker_timeout,
         )
         observed = json.loads(completed.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError, json.JSONDecodeError) as error:
