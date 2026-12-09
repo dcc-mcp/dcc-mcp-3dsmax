@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import venv
 from pathlib import Path
 from types import SimpleNamespace
@@ -2872,7 +2873,7 @@ def test_target_worker_uses_standard_python_m_pip_boundary(
     cli = _install_cli()
     assert "pip._internal" not in inspect.getsource(cli._run_target_owned_pip_command)
 
-    real_run = cli.subprocess.run
+    real_popen = cli.subprocess.Popen
     worker_sources = []
 
     def capture_worker(command, *args, **kwargs):
@@ -2880,9 +2881,9 @@ def test_target_worker_uses_standard_python_m_pip_boundary(
             source = command[command.index("-c") + 1]
             if "_pip_subprocess.run(" in source:
                 worker_sources.append(source)
-        return real_run(command, *args, **kwargs)
+        return real_popen(command, *args, **kwargs)
 
-    monkeypatch.setattr(cli.subprocess, "run", capture_worker)
+    monkeypatch.setattr(cli.subprocess, "Popen", capture_worker)
 
     ctx = SimpleNamespace(python_path=Path(sys.executable))
     with cli._package_ownership(ctx) as mutex:
@@ -2965,6 +2966,86 @@ def test_target_worker_timeout_reaps_real_pip_child(
     else:
         with pytest.raises(OSError):
             os.kill(pid, 0)
+
+
+def test_worker_outer_timeout_reaps_whole_process_tree(tmp_path: Path) -> None:
+    """The outer timeout must reap the worker AND its pip child before return.
+
+    The review finding: slow prevalidation eats the margin, so the outer
+    timeout kills only the worker and leaves pip running after unlock. The
+    worker is launched in its own process group and the timeout handler calls
+    ``_reap_worker_process_tree``. This test proves the reaping helper kills
+    a real descendant, not just the direct child.
+    """
+    cli = _install_cli()
+    source = inspect.getsource(cli._run_target_owned_pip_command)
+    assert "_reap_worker_process_tree(process)" in source
+    assert "except subprocess.TimeoutExpired as error:" in source
+    if os.name != "nt":
+        assert cli._worker_process_kwargs().get("start_new_session") is True
+
+    parent_pid_file = tmp_path / "parent.pid"
+    child_pid_file = tmp_path / "child.pid"
+    child_code = (
+        "import os,sys,time\n"
+        "open(sys.argv[1],'w').write(str(os.getpid()))\n"
+        "time.sleep(30)\n"
+    )
+    parent_code = (
+        "import os,subprocess,sys,time\n"
+        "open(sys.argv[1],'w').write(str(os.getpid()))\n"
+        "subprocess.Popen([sys.executable,'-c',sys.argv[3],sys.argv[2]])\n"
+        "time.sleep(30)\n"
+    )
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            parent_code,
+            str(parent_pid_file),
+            str(child_pid_file),
+            child_code,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **cli._worker_process_kwargs(),
+    )
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and not (parent_pid_file.exists() and child_pid_file.exists()):
+        time.sleep(0.05)
+    assert parent_pid_file.exists() and child_pid_file.exists(), "test process tree did not start"
+    parent_pid = int(parent_pid_file.read_text(encoding="utf-8"))
+    child_pid = int(child_pid_file.read_text(encoding="utf-8"))
+
+    cli._reap_worker_process_tree(process)
+
+    for pid in (parent_pid, child_pid):
+        if os.name == "nt":
+            listing = subprocess.run(
+                ["tasklist", "/FI", "PID eq %d" % pid],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+            ).stdout
+            assert str(pid) not in listing, "process tree reaped but PID %d still alive" % pid
+        else:
+            with pytest.raises(OSError):
+                os.kill(pid, 0)
+
+
+def test_pip_timeout_marker_survives_long_stderr() -> None:
+    """The timeout reason must be the first text in the worker error message.
+
+    The outer helper keeps only the first 1,024 characters of stderr. When pip
+    writes more than that before timing out, the marker must still appear in
+    the surfaced error because the worker writes it ahead of forwarded output.
+    """
+    cli = _install_cli()
+    source = inspect.getsource(cli._run_target_owned_pip_command)
+    marker = 'sys.stderr.write("target pip command timed out after %s seconds\\n" % _pip_timeout)'
+    assert marker in source
+    # The marker write must precede the forwarded-stderr write.
+    assert source.index(marker) < source.index("sys.stderr.write(_pip_stderr)")
 
 
 def test_install_worker_captures_first_full_fingerprint_before_return(
