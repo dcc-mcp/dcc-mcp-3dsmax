@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -134,6 +135,9 @@ class PackageMutex:
         self.path = path
         self.stream = stream
         self.package_identity = package_identity
+        # Set when process-tree cleanup cannot be verified. The OS lock is then
+        # retained (fail closed) until this process exits.
+        self.retain = False
 
     def release(self) -> None:
         if self.stream is None:
@@ -1305,6 +1309,26 @@ def _run_pip_command(ctx: InstallContext, command: Sequence[str]) -> None:
     )
 
 
+def _pip_runner_command() -> List[str]:
+    """Return a pip-enabled runner for managing targets without a pip module.
+
+    A pip-less target (for example a ``uv``/``vx`` created environment) cannot
+    execute ``python -m pip`` by itself. A runner that does have pip can manage
+    that target through ``pip --python <target>``. Discovery uses importlib to
+    check availability without spawning a process; the worker validates the
+    runner by actually invoking it.
+    """
+    try:
+        import importlib.util
+
+        if importlib.util.find_spec("pip") is not None:
+            return [sys.executable, "-m", "pip"]
+    except (ImportError, ValueError):
+        pass
+    found = shutil.which("pip")
+    return [found] if found else []
+
+
 _PIP_CHILD_TIMEOUT_SECONDS = 270.0
 _PIP_WORKER_TIMEOUT_SECONDS = 300.0
 _TREE_TERMINATE_TIMEOUT_SECONDS = 15.0
@@ -1401,31 +1425,40 @@ def _pid_tree_pids(root_pid: int) -> Set[int]:
 
 
 def _pid_is_stopped(pid: int) -> bool:
-    """True when a PID has exited (or is a zombie, which cannot write packages)."""
+    """True when a PID has exited (or is a zombie, which cannot write packages).
+
+    A failed process query means the state is unknown, not stopped: treating an
+    inaccessible live descendant as exited could release package ownership while
+    it is still able to mutate packages.
+    """
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
 
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
-            return True
+            # Only ERROR_INVALID_PARAMETER proves the PID does not exist;
+            # any other failure leaves the state unknown (still running).
+            return ctypes.get_last_error() == 87
         try:
             code = wintypes.DWORD()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return True
+                return False
             return code.value != 259  # STILL_ACTIVE
         finally:
             kernel32.CloseHandle(handle)
     try:
         with open("/proc/%d/stat" % pid, encoding="utf-8") as stream:
             stat = stream.read()
-    except OSError:
+    except FileNotFoundError:
         return True
+    except OSError:
+        return False
     close = stat.rfind(")")
     fields = stat[close + 2 :].split() if close >= 0 else []
     return bool(fields) and fields[0] == "Z"
@@ -1455,13 +1488,68 @@ def _terminate_pid(pid: int) -> None:
             pass
 
 
-def _reap_pid_tree(root_pid: int) -> None:
+def _pid_identity(pid: int) -> Optional[str]:
+    """Return a token that changes when a PID is reused, or ``None`` if unknown.
+
+    On POSIX the process start time is stable for one PID lifetime. On Windows
+    the creation timestamp from ``GetProcessTimes`` serves the same purpose.
+    A missing/unreadable process yields ``None`` (not a reusable identity).
+    """
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(FILETIME),
+            ctypes.POINTER(FILETIME),
+            ctypes.POINTER(FILETIME),
+            ctypes.POINTER(FILETIME),
+        ]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
+        try:
+            creation = FILETIME()
+            unused = [FILETIME() for _ in range(3)]
+            if not kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(unused[0]),
+                ctypes.byref(unused[1]),
+                ctypes.byref(unused[2]),
+            ):
+                return None
+            return "%d:%d" % (creation.dwHighDateTime, creation.dwLowDateTime)
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8") as stream:
+            fields = stream.read().rpartition(")")[2].split()
+    except OSError:
+        return None
+    # Field 22 (index 19 after the comm) is the process start time in ticks.
+    return fields[19] if len(fields) > 19 else None
+
+
+def _reap_pid_tree(root_pid: int, expected_identity: Optional[str] = None) -> None:
     """Terminate a PID and all descendants, then verify every one has stopped.
 
-    Raises ``RuntimeError`` when the tree cannot be enumerated or a descendant
-    is still running, so the caller never releases package ownership on an
-    unverified tree.
+    Raises ``RuntimeError`` when the tree cannot be enumerated, the root PID was
+    reused, or a descendant is still running, so the caller never releases
+    package ownership on an unverified tree.
     """
+    if expected_identity is not None:
+        current = _pid_identity(root_pid)
+        if current is not None and current != expected_identity:
+            raise RuntimeError("process identity changed for PID %s" % root_pid)
     pids: Optional[Set[int]] = None
     last_error: Optional[BaseException] = None
     for _ in range(_TREE_ENUM_ATTEMPTS):
@@ -1483,14 +1571,23 @@ def _reap_pid_tree(root_pid: int) -> None:
     raise RuntimeError("process tree for PID %s still running" % root_pid)
 
 
-def _reap_worker_process_tree(process: Any) -> None:
-    """Reap the worker and its descendants before package ownership is released."""
-    _reap_pid_tree(process.pid)
+def _reap_worker_process_tree(process: Any, identity: Optional[str] = None) -> None:
+    """Reap the worker and its descendants before package ownership is released.
+
+    ``identity`` is captured at launch so a reused worker PID is never signalled.
+    The process group is taken before ``communicate`` reaps the worker, since the
+    group can no longer be resolved from a reaped (or reused) PID afterwards.
+    """
+    pgid: Optional[int] = None
     if os.name != "nt":
-        # The worker leads its own session; catch any descendant that escaped
-        # the parent chain but still shares the worker's process group.
         try:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            pgid = os.getpgid(process.pid)
+        except OSError:
+            pgid = None
+    _reap_pid_tree(process.pid, identity)
+    if pgid is not None and pgid != os.getpgrp():
+        try:
+            os.killpg(pgid, signal.SIGKILL)
         except OSError:
             pass
     try:
@@ -1501,13 +1598,27 @@ def _reap_worker_process_tree(process: Any) -> None:
 
 
 def _reap_recorded_pip_process(pip_pid_path: Path) -> None:
-    """Reap the pip tree recorded by the worker, if the worker started pip."""
+    """Reap the pip tree recorded by the worker, if the worker started pip.
+
+    A record that is present but not a valid ``pid:identity`` means the worker
+    was interrupted between announcing and recording its pip child. That tree
+    is unverified, so the caller must retain ownership.
+    """
     try:
         recorded = pip_pid_path.read_text(encoding="utf-8").strip()
-        pid = int(recorded)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return
-    _reap_pid_tree(pid)
+    except OSError as error:
+        raise RuntimeError("pip process record unavailable: %s" % error)
+    if not recorded:
+        return
+    parts = recorded.split(":")
+    try:
+        pid = int(parts[0])
+    except ValueError:
+        raise RuntimeError("pip launch unverified: incomplete process record")
+    identity = parts[1] if len(parts) > 1 and parts[1] else None
+    _reap_pid_tree(pid, identity)
 
 
 def _run_target_owned_pip_command(
@@ -1534,6 +1645,46 @@ def _run_target_owned_pip_command(
         + r"""
 import signal as _signal
 import subprocess as _pip_subprocess
+
+
+def _pip_identity(_pid):
+    # Start-time token so a reused PID is never killed by parent cleanup.
+    if os.name != "nt":
+        try:
+            with open("/proc/%d/stat" % _pid, encoding="utf-8") as _stream:
+                _fields = _stream.read().rpartition(")")[2].split()
+        except OSError:
+            return None
+        return _fields[19] if len(_fields) > 19 else None
+    import ctypes
+    from ctypes import wintypes
+
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(_FILETIME), ctypes.POINTER(_FILETIME),
+        ctypes.POINTER(_FILETIME), ctypes.POINTER(_FILETIME),
+    ]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _handle = _kernel32.OpenProcess(0x1000, False, _pid)
+    if not _handle:
+        return None
+    try:
+        _created = _FILETIME()
+        _unused = [_FILETIME() for _ in range(3)]
+        if not _kernel32.GetProcessTimes(
+            _handle, ctypes.byref(_created), ctypes.byref(_unused[0]),
+            ctypes.byref(_unused[1]), ctypes.byref(_unused[2]),
+        ):
+            return None
+        return "%d:%d" % (_created.dwHighDateTime, _created.dwLowDateTime)
+    finally:
+        _kernel32.CloseHandle(_handle)
+
 
 def _kill_tree(_root):
     if os.name != "nt":
@@ -1625,12 +1776,27 @@ if fingerprints() != ownership.get("before"):
 _arguments = json.loads(sys.argv[3])
 _pip_timeout = float(sys.argv[4])
 _pip_pid_path = sys.argv[5]
+_pip_runner = json.loads(sys.argv[6])
 _pip_kwargs = {"stdout": _pip_subprocess.PIPE, "stderr": _pip_subprocess.PIPE, "universal_newlines": True}
 if os.name != "nt":
     _pip_kwargs["start_new_session"] = True
-_pip = _pip_subprocess.Popen([sys.executable, "-m", "pip"] + list(_arguments), **_pip_kwargs)
+# Announce the launch before Popen so a cancellation in the Popen-to-record
+# window is treated as an unverified tree instead of silently releasing the lock.
 with open(_pip_pid_path, "w", encoding="utf-8") as _record:
-    _record.write(str(_pip.pid))
+    _record.write("launching")
+import importlib.util as _importlib_util
+if _importlib_util.find_spec("pip") is not None:
+    _pip_command = [sys.executable, "-m", "pip"]
+elif _pip_runner:
+    # pip-less target: run a pip-enabled runner against this target interpreter.
+    # Identity/fingerprint checks above and below stay in this target process.
+    _pip_command = list(_pip_runner) + ["--python", sys.executable]
+else:
+    sys.stderr.write("target interpreter has no pip and no pip-enabled runner is available\n")
+    raise SystemExit(90)
+_pip = _pip_subprocess.Popen(_pip_command + list(_arguments), **_pip_kwargs)
+with open(_pip_pid_path, "w", encoding="utf-8") as _record:
+    _record.write("%d:%s" % (_pip.pid, _pip_identity(_pip.pid) or ""))
 try:
     _pip_stdout, _pip_stderr = _pip.communicate(timeout=_pip_timeout)
 except _pip_subprocess.TimeoutExpired as _expired:
@@ -1659,6 +1825,7 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
 """
     )
     pip_pid_path = token_path.with_name(token_path.name + ".pip-pid")
+    pip_runner = json.dumps(_pip_runner_command())
     process = subprocess.Popen(
         [
             str(ctx.python_path),
@@ -1669,17 +1836,20 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
             json.dumps(list(command)),
             str(pip_timeout),
             str(pip_pid_path),
+            pip_runner,
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         universal_newlines=True,
         **_worker_process_kwargs(),
     )
+    worker_identity = _pid_identity(process.pid)
     outcome = ""
     error_text = ""
     stdout = ""
     stderr = ""
     observed: Any = None
+    cleanup_errors: List[str] = []
     try:
         stdout, stderr = process.communicate(timeout=worker_timeout)
         if process.returncode:
@@ -1697,23 +1867,41 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
         outcome = "exception"
         error_text = str(error)
     finally:
-        # Interrupt (BaseException), timeout, and error paths all reach here;
-        # reap every surviving process before the caller releases the mutex.
+        # Interrupt (BaseException), timeout, and error paths all reach here.
+        # Attempt BOTH cleanup trees even if the first fails, capture each
+        # failure, and never let a cleanup error replace the original outcome.
         if outcome != "success":
-            _reap_worker_process_tree(process)
-            _reap_recorded_pip_process(pip_pid_path)
+            for reap in (
+                lambda: _reap_worker_process_tree(process, worker_identity),
+                lambda: _reap_recorded_pip_process(pip_pid_path),
+            ):
+                try:
+                    reap()
+                except BaseException as error:  # noqa: BLE001 - log, do not mask
+                    cleanup_errors.append(str(error))
         try:
             pip_pid_path.unlink()
         except OSError:
             pass
+    if cleanup_errors:
+        # Fail-closed: flag the owning mutex so its context manager retains
+        # ownership rather than releasing it while a tree may still write.
+        mutex = _ACTIVE_PACKAGE_MUTEXES.pop(str(token_path), None)
+        if mutex is not None:
+            mutex.retain = True
+    unverified = "; package process tree cleanup unverified" if cleanup_errors else ""
     if outcome == "worker_status":
         detail = (stderr or "").strip()[:1024]
         message = "target package mutation failed (worker status %d)" % process.returncode
-        raise RuntimeError(message + (": " + detail if detail else ""))
+        raise RuntimeError(message + (": " + detail if detail else "") + unverified)
     if outcome == "outer_timeout":
-        raise RuntimeError("target pip worker timed out after %s seconds" % worker_timeout)
+        raise RuntimeError(
+            "target pip worker timed out after %s seconds" % worker_timeout + unverified
+        )
     if outcome == "exception":
-        raise RuntimeError("target package mutation failed: " + error_text)
+        raise RuntimeError("target package mutation failed: " + error_text + unverified)
+    if cleanup_errors:
+        raise RuntimeError("package process tree cleanup unverified: " + "; ".join(cleanup_errors))
     if not isinstance(observed, dict):
         raise RuntimeError("target package mutation result unavailable")
 
@@ -1814,6 +2002,15 @@ def _require_package_mutex_identity(ctx: InstallContext, mutex: PackageMutex) ->
         raise LifecycleError(INSTALL_EXIT_ACQUIRE, "acquire", "package_install_failed")
 
 
+# Strong references to mutexes whose process tree could not be verified. The
+# OS-level lock stays held (and cannot be dropped by GC) until process exit.
+_RETAINED_PACKAGE_MUTEXES: List[PackageMutex] = []
+# Active mutexes keyed by commit-token path, so a cleanup failure inside
+# ``_run_target_owned_pip_command`` can flag ownership without changing its
+# public signature (callers and tests stub that function).
+_ACTIVE_PACKAGE_MUTEXES: Dict[str, PackageMutex] = {}
+
+
 @contextlib.contextmanager
 def _package_ownership(ctx: InstallContext, existing: Optional[PackageMutex] = None):
     if existing is not None:
@@ -1823,7 +2020,10 @@ def _package_ownership(ctx: InstallContext, existing: Optional[PackageMutex] = N
     try:
         yield mutex
     finally:
-        mutex.release()
+        if mutex.retain:
+            _RETAINED_PACKAGE_MUTEXES.append(mutex)
+        else:
+            mutex.release()
 
 
 def _package_rollback_before_pip(_ctx: InstallContext, _mutex: PackageMutex) -> None:
@@ -2028,7 +2228,11 @@ def _run_owned_pip_command(
     current = _snapshot_package_state(ctx)
     if current.get("fingerprints") != before:
         raise RuntimeError("package transaction ownership changed")
-    _run_target_owned_pip_command(ctx, command, path, token)
+    _ACTIVE_PACKAGE_MUTEXES[str(path)] = mutex
+    try:
+        _run_target_owned_pip_command(ctx, command, path, token)
+    finally:
+        _ACTIVE_PACKAGE_MUTEXES.pop(str(path), None)
     committed = _snapshot_package_state(ctx)
     if committed.get("fingerprints") != after:
         raise RuntimeError("package state mismatch")
