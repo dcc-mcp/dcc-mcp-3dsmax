@@ -1308,80 +1308,131 @@ def _run_pip_command(ctx: InstallContext, command: Sequence[str]) -> None:
 _PIP_CHILD_TIMEOUT_SECONDS = 270.0
 _PIP_WORKER_TIMEOUT_SECONDS = 300.0
 _TREE_TERMINATE_TIMEOUT_SECONDS = 15.0
+_TREE_ENUM_ATTEMPTS = 3
 
 
 def _worker_process_kwargs() -> Dict[str, Any]:
-    """Give the worker its own process group so the whole tree can be reaped."""
-    if os.name == "nt":
-        # Windows trees are killed by enumerating descendants via the Toolhelp
-        # snapshot API (see ``_reap_worker_process_tree``); no creation flag.
-        return {}
-    return {"start_new_session": True}
+    """Give the worker its own process group on POSIX so the group can be signalled."""
+    return {} if os.name == "nt" else {"start_new_session": True}
 
 
-def _windows_descendant_pids(root_pid: int) -> Set[int]:
-    """Return the root PID plus all descendants using the Toolhelp snapshot.
+def _process_parent_map() -> Dict[int, int]:
+    """Map every running PID to its parent PID.
 
-    A Python launcher may spawn the real worker as a child of the Popen PID,
-    so the tree must be walked by parent PID rather than by process group.
+    Raises ``RuntimeError`` when the process table cannot be read: callers must
+    fail closed rather than silently terminate only the root process.
     """
-    import ctypes
-    from ctypes import wintypes
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
 
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", ctypes.c_long),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", wintypes.WCHAR * 260),
-        ]
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
 
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    TH32CS_SNAPPROCESS = 0x2
-    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if snapshot == wintypes.HANDLE(-1).value or not snapshot:
-        return {root_pid}
-    result = {root_pid}
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+        if snapshot == wintypes.HANDLE(-1).value or not snapshot:
+            raise RuntimeError("process snapshot unavailable")
+        result: Dict[int, int] = {}
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+                raise RuntimeError("process enumeration unavailable")
+            while True:
+                result[entry.th32ProcessID] = entry.th32ParentProcessID
+                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+        finally:
+            kernel32.CloseHandle(snapshot)
+        return result
+
+    result = {}
     try:
-        entry = PROCESSENTRY32W()
-        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-        if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
-            return result
-        children: Dict[int, List[int]] = {}
-        while True:
-            children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
-            if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
-                break
-        pending = [root_pid]
-        while pending:
-            parent = pending.pop()
-            for child in children.get(parent, ()):
-                if child not in result:
-                    result.add(child)
-                    pending.append(child)
-    finally:
-        kernel32.CloseHandle(snapshot)
+        names = os.listdir("/proc")
+    except OSError as error:
+        raise RuntimeError("process table unavailable") from error
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % name, encoding="utf-8") as stream:
+                stat = stream.read()
+            close = stat.rfind(")")
+            fields = stat[close + 2 :].split() if close >= 0 else []
+            result[int(name)] = int(fields[1])  # state, parent PID
+        except (OSError, ValueError, IndexError):
+            continue
+    if not result:
+        raise RuntimeError("process table unavailable")
     return result
 
 
-def _reap_worker_process_tree(process: Any) -> None:
-    """Kill the worker and every descendant, then wait for the worker itself.
+def _pid_tree_pids(root_pid: int) -> Set[int]:
+    """Return the root PID plus every descendant from the process parent map."""
+    parents = _process_parent_map()
+    children: Dict[int, List[int]] = {}
+    for pid, parent in parents.items():
+        children.setdefault(parent, []).append(pid)
+    result = {root_pid}
+    pending = [root_pid]
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child not in result:
+                result.add(child)
+                pending.append(child)
+    return result
 
-    Used when the outer timeout fires before the worker's own pip timeout. A
-    bare ``process.kill()`` only terminates the worker on Windows, leaving its
-    pip child running after the package mutex is released.
-    """
+
+def _pid_is_stopped(pid: int) -> bool:
+    """True when a PID has exited (or is a zombie, which cannot write packages)."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return True
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value != 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8") as stream:
+            stat = stream.read()
+    except OSError:
+        return True
+    close = stat.rfind(")")
+    fields = stat[close + 2 :].split() if close >= 0 else []
+    return bool(fields) and fields[0] == "Z"
+
+
+def _terminate_pid(pid: int) -> None:
+    """Force-terminate one PID, ignoring PIDs that have already exited."""
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -1391,24 +1442,72 @@ def _reap_worker_process_tree(process: Any) -> None:
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        pids = _windows_descendant_pids(process.pid)
-        for pid in pids:
-            handle = kernel32.OpenProcess(1, False, pid)  # PROCESS_TERMINATE
-            if handle:
-                try:
-                    kernel32.TerminateProcess(handle, 1)
-                finally:
-                    kernel32.CloseHandle(handle)
+        handle = kernel32.OpenProcess(1, False, pid)  # PROCESS_TERMINATE
+        if handle:
+            try:
+                kernel32.TerminateProcess(handle, 1)
+            finally:
+                kernel32.CloseHandle(handle)
     else:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def _reap_pid_tree(root_pid: int) -> None:
+    """Terminate a PID and all descendants, then verify every one has stopped.
+
+    Raises ``RuntimeError`` when the tree cannot be enumerated or a descendant
+    is still running, so the caller never releases package ownership on an
+    unverified tree.
+    """
+    pids: Optional[Set[int]] = None
+    last_error: Optional[BaseException] = None
+    for _ in range(_TREE_ENUM_ATTEMPTS):
+        try:
+            pids = _pid_tree_pids(root_pid)
+            break
+        except (RuntimeError, OSError) as error:
+            last_error = error
+            time.sleep(0.05)
+    if pids is None:
+        raise RuntimeError("cannot enumerate process tree for PID %s: %s" % (root_pid, last_error))
+    for pid in pids:
+        _terminate_pid(pid)
+    deadline = time.monotonic() + _TREE_TERMINATE_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if all(_pid_is_stopped(pid) for pid in pids):
+            return
+        time.sleep(0.05)
+    raise RuntimeError("process tree for PID %s still running" % root_pid)
+
+
+def _reap_worker_process_tree(process: Any) -> None:
+    """Reap the worker and its descendants before package ownership is released."""
+    _reap_pid_tree(process.pid)
+    if os.name != "nt":
+        # The worker leads its own session; catch any descendant that escaped
+        # the parent chain but still shares the worker's process group.
         try:
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)
         except OSError:
-            process.kill()
+            pass
     try:
         process.wait(timeout=_TREE_TERMINATE_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+
+
+def _reap_recorded_pip_process(pip_pid_path: Path) -> None:
+    """Reap the pip tree recorded by the worker, if the worker started pip."""
+    try:
+        recorded = pip_pid_path.read_text(encoding="utf-8").strip()
+        pid = int(recorded)
+    except (OSError, ValueError):
+        return
+    _reap_pid_tree(pid)
 
 
 def _run_target_owned_pip_command(
@@ -1421,10 +1520,11 @@ def _run_target_owned_pip_command(
 ) -> None:
     """Revalidate and mutate inside one target-interpreter process.
 
-    The inner pip call owns a timeout shorter than the worker timeout so a hung
-    pip is terminated and reaped by the worker before the worker itself can be
-    killed. This guarantees no pip child survives after package ownership is
-    released.
+    The inner pip call has its own timeout shorter than the worker timeout and
+    reaps its entire process tree before reporting a timeout. The parent reaps
+    the worker tree (and the pip tree via a recorded PID) on every failure path,
+    including caller interruption, so package ownership is never released while
+    pip or a build backend can still mutate packages.
     """
     if pip_timeout >= worker_timeout:
         raise ValueError("pip timeout must be shorter than the worker timeout")
@@ -1432,7 +1532,72 @@ def _run_target_owned_pip_command(
     worker = (
         _PACKAGE_RECORD_WORKER
         + r"""
+import signal as _signal
 import subprocess as _pip_subprocess
+
+def _kill_tree(_root):
+    if os.name != "nt":
+        try:
+            os.killpg(os.getpgid(_root), _signal.SIGKILL)
+        except OSError:
+            try:
+                os.kill(_root, _signal.SIGKILL)
+            except OSError:
+                pass
+        return
+    import ctypes
+    from ctypes import wintypes
+    class _PE32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE32)]
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE32)]
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+    if snapshot == wintypes.HANDLE(-1).value or not snapshot:
+        try:
+            os.kill(_root, _signal.SIGTERM)
+        except OSError:
+            pass
+        return
+    pids = {_root}
+    try:
+        entry = _PE32()
+        entry.dwSize = ctypes.sizeof(_PE32)
+        if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            children = {}
+            while True:
+                children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
+                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+            pending = [_root]
+            while pending:
+                for child in children.get(pending.pop(), ()):
+                    if child not in pids:
+                        pids.add(child)
+                        pending.append(child)
+    finally:
+        kernel32.CloseHandle(snapshot)
+    for pid in pids:
+        handle = kernel32.OpenProcess(1, False, pid)
+        if handle:
+            try:
+                kernel32.TerminateProcess(handle, 1)
+            finally:
+                kernel32.CloseHandle(handle)
 
 token_path = sys.argv[1]
 before_token = os.lstat(token_path)
@@ -1459,33 +1624,41 @@ if fingerprints() != ownership.get("before"):
     raise SystemExit(92)
 _arguments = json.loads(sys.argv[3])
 _pip_timeout = float(sys.argv[4])
+_pip_pid_path = sys.argv[5]
+_pip_kwargs = {"stdout": _pip_subprocess.PIPE, "stderr": _pip_subprocess.PIPE, "universal_newlines": True}
+if os.name != "nt":
+    _pip_kwargs["start_new_session"] = True
+_pip = _pip_subprocess.Popen([sys.executable, "-m", "pip"] + list(_arguments), **_pip_kwargs)
+with open(_pip_pid_path, "w", encoding="utf-8") as _record:
+    _record.write(str(_pip.pid))
 try:
-    _pip_result = _pip_subprocess.run(
-        [sys.executable, "-m", "pip"] + list(_arguments),
-        stdout=_pip_subprocess.PIPE,
-        stderr=_pip_subprocess.PIPE,
-        universal_newlines=True,
-        timeout=_pip_timeout,
-    )
+    _pip_stdout, _pip_stderr = _pip.communicate(timeout=_pip_timeout)
 except _pip_subprocess.TimeoutExpired as _expired:
-    # subprocess.run already terminated and reaped the pip child on timeout.
+    # Stop the whole tree (pip plus any build backend) before reporting 124.
+    _kill_tree(_pip.pid)
+    try:
+        _pip.wait(timeout=5)
+    except _pip_subprocess.TimeoutExpired:
+        pass
     _pip_stderr = _expired.stderr or ""
     if isinstance(_pip_stderr, bytes):
         _pip_stderr = _pip_stderr.decode("utf-8", "replace")
     # Write the marker first so the outer 1,024-character error window keeps
     # the timeout reason even when pip wrote a large amount of stderr.
     sys.stderr.write("target pip command timed out after %s seconds\n" % _pip_timeout)
+    sys.stderr.write("target pip process tree reaped before ownership release\n")
     sys.stderr.write(_pip_stderr)
     raise SystemExit(124)
-if _pip_result.returncode:
-    sys.stderr.write(_pip_result.stderr or "")
-    raise SystemExit(int(_pip_result.returncode))
+if _pip.returncode:
+    sys.stderr.write(_pip_stderr or "")
+    raise SystemExit(int(_pip.returncode))
 after = fingerprints()
 if after != ownership.get("after"):
     raise SystemExit(93)
 print(json.dumps(after, sort_keys=True, separators=(",", ":")))
 """
     )
+    pip_pid_path = token_path.with_name(token_path.name + ".pip-pid")
     process = subprocess.Popen(
         [
             str(ctx.python_path),
@@ -1495,46 +1668,52 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
             token,
             json.dumps(list(command)),
             str(pip_timeout),
+            str(pip_pid_path),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         universal_newlines=True,
         **_worker_process_kwargs(),
     )
+    outcome = ""
+    error_text = ""
+    stdout = ""
+    stderr = ""
+    observed: Any = None
     try:
         stdout, stderr = process.communicate(timeout=worker_timeout)
         if process.returncode:
-            # Surface the worker's stderr verbatim: the inner pip timeout
-            # marker is written there ahead of any forwarded pip output.
-            detail = (stderr or "").strip()[:1024]
-            message = "target package mutation failed (worker status %d)" % process.returncode
-            raise RuntimeError(message + (": " + detail if detail else ""))
-        observed_lines = stdout.strip().splitlines()
-        if not observed_lines:
-            raise ValueError("empty worker result")
-        observed = json.loads(observed_lines[-1])
+            outcome = "worker_status"
+        else:
+            observed_lines = stdout.strip().splitlines()
+            if not observed_lines:
+                raise ValueError("empty worker result")
+            observed = json.loads(observed_lines[-1])
+            outcome = "success"
     except subprocess.TimeoutExpired as error:
-        # The outer timeout can fire before the worker reaches its own pip
-        # timeout (e.g. prevalidation consumed the margin). Reap the worker and
-        # all of its descendants BEFORE the caller releases the package mutex;
-        # otherwise the pip child keeps mutating packages after unlock.
-        _reap_worker_process_tree(process)
-        captured = error.stderr or ""
-        if isinstance(captured, bytes):
-            captured = captured.decode("utf-8", "replace")
-        detail = (captured or "").strip()[:1024]
-        message = "target pip worker timed out after %s seconds" % worker_timeout
+        outcome = "outer_timeout"
+        error_text = str(error)
+    except Exception as error:
+        outcome = "exception"
+        error_text = str(error)
+    finally:
+        # Interrupt (BaseException), timeout, and error paths all reach here;
+        # reap every surviving process before the caller releases the mutex.
+        if outcome != "success":
+            _reap_worker_process_tree(process)
+            _reap_recorded_pip_process(pip_pid_path)
+        try:
+            pip_pid_path.unlink()
+        except OSError:
+            pass
+    if outcome == "worker_status":
+        detail = (stderr or "").strip()[:1024]
+        message = "target package mutation failed (worker status %d)" % process.returncode
         raise RuntimeError(message + (": " + detail if detail else ""))
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError, json.JSONDecodeError) as error:
-        # Any early exit must not leave the worker (and its pip child) alive
-        # after the caller releases the package mutex.
-        _reap_worker_process_tree(process)
-        stderr = getattr(error, "stderr", None)
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", "replace")
-        detail = str(stderr or "").strip()[:1024]
-        message = "target package mutation failed"
-        raise RuntimeError(message + (": " + detail if detail else ""))
+    if outcome == "outer_timeout":
+        raise RuntimeError("target pip worker timed out after %s seconds" % worker_timeout)
+    if outcome == "exception":
+        raise RuntimeError("target package mutation failed: " + error_text)
     if not isinstance(observed, dict):
         raise RuntimeError("target package mutation result unavailable")
 

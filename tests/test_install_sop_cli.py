@@ -54,6 +54,31 @@ def _args(layout, verb, *extra):
     ]
 
 
+def _assert_pid_stopped(pid: int, deadline: float = 10.0) -> None:
+    """Assert a PID exited, tolerating a zombie on POSIX (a zombie is stopped)."""
+    limit = time.monotonic() + deadline
+    while time.monotonic() < limit:
+        if os.name == "nt":
+            listing = subprocess.run(
+                ["tasklist", "/FI", "PID eq %d" % pid],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+            ).stdout
+            if str(pid) not in listing:
+                return
+        else:
+            try:
+                with open("/proc/%d/stat" % pid, encoding="utf-8") as stream:
+                    fields = stream.read().rpartition(")")[2].split()
+            except OSError:
+                return
+            if not fields or fields[0] == "Z":
+                return
+        time.sleep(0.05)
+    raise AssertionError("PID %d still running after process tree termination" % pid)
+
+
 def _report(cli, capsys):
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -2879,7 +2904,7 @@ def test_target_worker_uses_standard_python_m_pip_boundary(
     def capture_worker(command, *args, **kwargs):
         if isinstance(command, list) and "-c" in command:
             source = command[command.index("-c") + 1]
-            if "_pip_subprocess.run(" in source:
+            if "_pip_subprocess.Popen(" in source:
                 worker_sources.append(source)
         return real_popen(command, *args, **kwargs)
 
@@ -2903,9 +2928,10 @@ def test_target_worker_uses_standard_python_m_pip_boundary(
 
     assert worker_sources
     assert "[sys.executable, \"-m\", \"pip\"]" in worker_sources[0]
-    # The worker's pip call must carry its own timeout so it reaps the child
-    # before the outer worker timeout can kill the worker and leave pip alive.
-    assert "timeout=_pip_timeout" in worker_sources[0]
+    # The worker's pip call owns its timeout and reaps the whole pip tree so
+    # no build backend survives after the worker reports a timeout.
+    assert "_pip.communicate(timeout=_pip_timeout)" in worker_sources[0]
+    assert "_kill_tree(_pip.pid)" in worker_sources[0]
     assert "TimeoutExpired" in worker_sources[0]
 
 
@@ -2955,17 +2981,7 @@ def test_target_worker_timeout_reaps_real_pip_child(
             cli._remove_owned_file(token_path, token_snapshot)
 
     pid = int(child_pid.read_text(encoding="utf-8"))
-    if os.name == "nt":
-        listing = subprocess.run(
-            ["tasklist", "/FI", "PID eq %d" % pid],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            universal_newlines=True,
-        ).stdout
-        assert str(pid) not in listing, "worker timed out but pip child still alive"
-    else:
-        with pytest.raises(OSError):
-            os.kill(pid, 0)
+    _assert_pid_stopped(pid)
 
 
 def test_worker_outer_timeout_reaps_whole_process_tree(tmp_path: Path) -> None:
@@ -2980,7 +2996,8 @@ def test_worker_outer_timeout_reaps_whole_process_tree(tmp_path: Path) -> None:
     cli = _install_cli()
     source = inspect.getsource(cli._run_target_owned_pip_command)
     assert "_reap_worker_process_tree(process)" in source
-    assert "except subprocess.TimeoutExpired as error:" in source
+    assert "finally:" in source
+    assert 'outcome != "success"' in source
     if os.name != "nt":
         assert cli._worker_process_kwargs().get("start_new_session") is True
 
@@ -3020,17 +3037,120 @@ def test_worker_outer_timeout_reaps_whole_process_tree(tmp_path: Path) -> None:
     cli._reap_worker_process_tree(process)
 
     for pid in (parent_pid, child_pid):
-        if os.name == "nt":
-            listing = subprocess.run(
-                ["tasklist", "/FI", "PID eq %d" % pid],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                universal_newlines=True,
-            ).stdout
-            assert str(pid) not in listing, "process tree reaped but PID %d still alive" % pid
-        else:
-            with pytest.raises(OSError):
-                os.kill(pid, 0)
+        _assert_pid_stopped(pid)
+
+
+def test_pip_timeout_reaps_descendant_build_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The inner timeout must kill pip's descendants, not only the direct child.
+
+    A fake ``pip`` spawns a grandchild (build backend) that writes a PID and
+    holds a lock. After the inner timeout both must be stopped before the
+    worker reports status 124, so no backend can write after lock release.
+    """
+    cli = _install_cli()
+    fake_pip = tmp_path / "backend-fakepip" / "pip"
+    fake_pip.mkdir(parents=True)
+    grandchild_pid = tmp_path / "backend.pid"
+    (fake_pip / "__init__.py").write_text("", encoding="utf-8")
+    # The fake pip records its own PID and spawns a grandchild (build backend)
+    # that records its PID at a different path. Both must die on inner timeout.
+    (fake_pip / "__main__.py").write_text(
+        "import os,subprocess,sys,time\n"
+        "open(%r,'w').write(str(os.getpid()))\n" % str(tmp_path / "pip.pid").replace("\\", "\\\\")
+        + "subprocess.Popen([sys.executable,'-c',"
+        "'import os,sys,time;open(sys.argv[1],\"w\").write(str(os.getpid()));time.sleep(30)',"
+        "%r])\n" % str(grandchild_pid).replace("\\", "\\\\")
+        + "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "backend-fakepip"))
+
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    with cli._package_ownership(ctx) as mutex:
+        current = cli._snapshot_package_state(ctx)["fingerprints"]
+        token, token_snapshot = cli._write_package_commit_token(ctx, mutex, current, current)
+        token_path = cli._package_commit_path(mutex)
+        try:
+            with pytest.raises(RuntimeError, match="timed out"):
+                cli._run_target_owned_pip_command(
+                    ctx, ["list"], token_path, token, pip_timeout=1.0, worker_timeout=10.0
+                )
+        finally:
+            cli._remove_owned_file(token_path, token_snapshot)
+
+    _assert_pid_stopped(int((tmp_path / "pip.pid").read_text(encoding="utf-8")))
+    _assert_pid_stopped(int(grandchild_pid.read_text(encoding="utf-8")))
+
+
+def test_worker_interrupt_reaps_process_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A KeyboardInterrupt must still reap the worker tree before returning."""
+    cli = _install_cli()
+    source = inspect.getsource(cli._run_target_owned_pip_command)
+    assert "outcome != \"success\"" in source
+    assert "_reap_worker_process_tree(process)" in source
+    # The cleanup must be in a finally block so BaseException (KeyboardInterrupt)
+    # also reaches it; a plain except Exception would skip that path.
+    finally_at = source.index("finally:")
+    assert finally_at > source.index("try:")
+    assert source.index("_reap_worker_process_tree(process)") > finally_at
+
+    # Prove the reaping actually runs when communicate raises KeyboardInterrupt.
+    reaped = []
+    monkeypatch.setattr(cli, "_reap_worker_process_tree", lambda _proc: reaped.append("worker"))
+    monkeypatch.setattr(cli, "_reap_recorded_pip_process", lambda _path: reaped.append("pip"))
+    monkeypatch.setattr(cli, "_PIP_CHILD_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(cli, "_PIP_WORKER_TIMEOUT_SECONDS", 20.0)
+
+    class InterruptingProcess:
+        def __init__(self, *_args, **_kwargs):
+            self.pid = 999999
+            self.returncode = None
+
+        def communicate(self, *_args, **_kwargs):
+            raise KeyboardInterrupt
+
+    real_popen = cli.subprocess.Popen
+    monkeypatch.setattr(cli.subprocess, "Popen", InterruptingProcess)
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    token_path = tmp_path / "commit.json"
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli._run_target_owned_pip_command(ctx, ["list"], token_path, "token", pip_timeout=1.0, worker_timeout=2.0)
+    finally:
+        monkeypatch.setattr(cli.subprocess, "Popen", real_popen)
+    assert "worker" in reaped and "pip" in reaped
+
+
+def test_process_tree_reap_fails_closed_on_snapshot_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed process snapshot must raise, never fall back to root-only kill."""
+    cli = _install_cli()
+
+    def boom() -> None:
+        raise RuntimeError("simulated snapshot failure")
+
+    monkeypatch.setattr(cli, "_pid_tree_pids", lambda _pid: boom())
+
+    class FakeProcess:
+        pid = 424242
+
+    with pytest.raises(RuntimeError, match="cannot enumerate process tree"):
+        cli._reap_worker_process_tree(FakeProcess())
+
+
+def test_process_tree_reap_verifies_descendants_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A still-running descendant must fail the reap, not be silently ignored."""
+    cli = _install_cli()
+    monkeypatch.setattr(cli, "_pid_tree_pids", lambda _pid: {1000, 2000})
+    monkeypatch.setattr(cli, "_terminate_pid", lambda _pid: None)
+    # One descendant continues to report running.
+    monkeypatch.setattr(cli, "_pid_is_stopped", lambda pid: pid == 1000)
+    monkeypatch.setattr(cli, "_TREE_TERMINATE_TIMEOUT_SECONDS", 0.1)
+
+    class FakeProcess:
+        pid = 1000
+
+    with pytest.raises(RuntimeError, match="still running"):
+        cli._reap_worker_process_tree(FakeProcess())
 
 
 def test_pip_timeout_marker_survives_long_stderr() -> None:
