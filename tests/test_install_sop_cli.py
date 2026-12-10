@@ -67,8 +67,11 @@ def _pid_is_stopped_now(pid: int) -> bool:
     try:
         with open("/proc/%d/stat" % pid, encoding="utf-8") as stream:
             fields = stream.read().rpartition(")")[2].split()
-    except OSError:
+    except FileNotFoundError:
         return True
+    except OSError:
+        # An unreadable PID is unknown, never proof that it has exited.
+        return False
     return bool(fields) and fields[0] == "Z"
 
 
@@ -4337,6 +4340,114 @@ cli._restore_package_state(ctx, prior, owned)
     recovered = cli._acquire_package_mutex(ctx)
     recovered.release()
     assert state_path.read_text(encoding="ascii") == "prior"
+
+
+def test_reap_recorded_pip_keeps_full_windows_pid_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ``pid:high:low`` record must reach the reaper untruncated."""
+    cli = _install_cli()
+    record = tmp_path / "commit.json.pip-pid"
+    record.write_text("4242:12345:67890", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(cli, "_reap_pid_tree", lambda pid, identity: seen.append((pid, identity)))
+    cli._reap_recorded_pip_process(record)
+    assert seen == [(4242, "12345:67890")]
+
+
+def test_worker_pgid_captured_before_reap_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reaped worker still signals its live-window process group on POSIX."""
+    cli = _install_cli()
+    if os.name == "nt":
+        pytest.skip("POSIX process-group semantics")
+    monkeypatch.setattr(cli, "_reap_pid_tree", lambda _pid, _identity: None)
+    signalled = []
+    monkeypatch.setattr(cli.os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)))
+    monkeypatch.setattr(cli, "_worker_pgid", lambda _process: 4321)
+    monkeypatch.setattr(cli.os, "getpgrp", lambda: 1)
+
+    class FakeProcess:
+        pid = 999999
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    cli._reap_worker_process_tree(FakeProcess())
+    assert signalled and signalled[0][0] == 4321
+
+
+def test_worker_interrupt_retains_ownership(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Ctrl-C during cleanup must flag the owning mutex before re-raising."""
+    cli = _install_cli()
+
+    def failing_reap(*_args):
+        raise RuntimeError("simulated failed reap")
+
+    monkeypatch.setattr(cli, "_reap_worker_process_tree", failing_reap)
+    monkeypatch.setattr(cli, "_reap_recorded_pip_process", lambda _path: None)
+    monkeypatch.setattr(cli, "_PIP_CHILD_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(cli, "_PIP_WORKER_TIMEOUT_SECONDS", 20.0)
+
+    class InterruptingProcess:
+        pid = 999999
+        returncode = None
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def communicate(self, *_args, **_kwargs):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.subprocess, "Popen", InterruptingProcess)
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    token_path = tmp_path / "commit.json"
+    mutex = SimpleNamespace(retain=False, path=token_path, stream=None)
+    cli._ACTIVE_PACKAGE_MUTEXES[str(token_path)] = mutex
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli._run_target_owned_pip_command(
+                ctx, ["list"], token_path, "token", pip_timeout=1.0, worker_timeout=2.0
+            )
+        assert mutex.retain is True
+    finally:
+        cli._ACTIVE_PACKAGE_MUTEXES.pop(str(token_path), None)
+
+
+def test_quarantine_blocks_replay_and_recovers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An unverified cleanup leaves a durable marker that the next run reaps."""
+    cli = _install_cli()
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    mutex = cli._acquire_package_mutex(ctx)
+    quarantine = cli._quarantine_path(mutex)
+    cli._write_package_quarantine(
+        mutex,
+        tmp_path / "worker.pid",
+        tmp_path / "pip.pid",
+        ["simulated failure"],
+    )
+    assert quarantine.exists()
+    mutex.release()  # simulate CLI exit (the OS lock no longer protects us)
+
+    reaped = []
+    monkeypatch.setattr(cli, "_reap_recorded_identity", lambda record: reaped.append(record))
+    recovered = cli._acquire_package_mutex(ctx)
+    try:
+        assert reaped  # previous run's PIDs are reaped before resume
+        assert not quarantine.exists()
+    finally:
+        recovered.release()
+
+
+def test_pip_runner_requires_target_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pip too old for ``--python`` must not be selected as a runner."""
+    cli = _install_cli()
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/usr/bin/pip")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _name: None)
+    monkeypatch.setattr(cli, "_pip_runner_supports_target", lambda _runner: False)
+    assert cli._pip_runner_command() == []
 
 
 def _ci_workflow():

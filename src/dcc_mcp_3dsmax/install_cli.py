@@ -1326,7 +1326,32 @@ def _pip_runner_command() -> List[str]:
     except (ImportError, ValueError):
         pass
     found = shutil.which("pip")
-    return [found] if found else []
+    if found and _pip_runner_supports_target([found]):
+        return [found]
+    return []
+
+
+def _pip_runner_supports_target(runner: Sequence[str]) -> bool:
+    """Only select a pip that actually accepts ``--python <target>`` (pip 22.3+).
+
+    An older pip on PATH would be selected for a pip-less target and then fail
+    at execution time, leaving the package transaction half-applied. The runner
+    may be an executable or a ``python -m pip`` command.
+    """
+    try:
+        completed = subprocess.run(
+            list(runner) + ["--version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if completed.returncode:
+        return False
+    match = re.search(r"\bpip\s+(\d+)\.(\d+)", completed.stdout)
+    return bool(match and (int(match.group(1)), int(match.group(2))) >= (22, 3))
 
 
 _PIP_CHILD_TIMEOUT_SECONDS = 270.0
@@ -1571,19 +1596,43 @@ def _reap_pid_tree(root_pid: int, expected_identity: Optional[str] = None) -> No
     raise RuntimeError("process tree for PID %s still running" % root_pid)
 
 
+# Process groups captured in the live launch window, keyed by worker PID. On
+# POSIX the group cannot be resolved from a PID once ``communicate`` has reaped
+# it, so it must be recorded before that point.
+_WORKER_PGIDS: Dict[int, int] = {}
+
+
+def _capture_worker_pgid(process: Any) -> None:
+    """Record a live worker's process group for later cleanup (POSIX only)."""
+    if os.name == "nt":
+        return
+    try:
+        _WORKER_PGIDS[process.pid] = os.getpgid(process.pid)
+    except OSError:
+        pass
+
+
+def _worker_pgid(process: Any) -> Optional[int]:
+    """Return the process group captured at launch, or resolve it if still live."""
+    captured = _WORKER_PGIDS.get(process.pid)
+    if captured is not None:
+        return captured
+    if os.name == "nt":
+        return None
+    try:
+        return os.getpgid(process.pid)
+    except OSError:
+        return None
+
+
 def _reap_worker_process_tree(process: Any, identity: Optional[str] = None) -> None:
     """Reap the worker and its descendants before package ownership is released.
 
     ``identity`` is captured at launch so a reused worker PID is never signalled.
-    The process group is taken before ``communicate`` reaps the worker, since the
-    group can no longer be resolved from a reaped (or reused) PID afterwards.
+    The process group is read from the live-window capture, since calling
+    ``os.getpgid`` only after ``communicate`` succeeds is too late on POSIX.
     """
-    pgid: Optional[int] = None
-    if os.name != "nt":
-        try:
-            pgid = os.getpgid(process.pid)
-        except OSError:
-            pgid = None
+    pgid = _worker_pgid(process)
     _reap_pid_tree(process.pid, identity)
     if pgid is not None and pgid != os.getpgrp():
         try:
@@ -1597,28 +1646,137 @@ def _reap_worker_process_tree(process: Any, identity: Optional[str] = None) -> N
         process.wait()
 
 
-def _reap_recorded_pip_process(pip_pid_path: Path) -> None:
-    """Reap the pip tree recorded by the worker, if the worker started pip.
+def _reap_recorded_process(record_path: Path) -> None:
+    """Reap a tree recorded as ``pid:identity`` by the worker or the parent.
 
-    A record that is present but not a valid ``pid:identity`` means the worker
-    was interrupted between announcing and recording its pip child. That tree
-    is unverified, so the caller must retain ownership.
+    A record that is present but not a valid ``pid:identity`` means the process
+    was interrupted between announcing and recording its PID. That tree is
+    unverified, so the caller must retain ownership.
     """
     try:
-        recorded = pip_pid_path.read_text(encoding="utf-8").strip()
+        recorded = record_path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return
     except OSError as error:
-        raise RuntimeError("pip process record unavailable: %s" % error)
+        raise RuntimeError("process record unavailable: %s" % error)
     if not recorded:
         return
-    parts = recorded.split(":")
+    # Split on the first colon only: on Windows the identity is itself
+    # ``high:low``, so the full record is ``pid:high:low``.
+    parts = recorded.split(":", 1)
     try:
         pid = int(parts[0])
     except ValueError:
-        raise RuntimeError("pip launch unverified: incomplete process record")
+        raise RuntimeError("launch unverified: incomplete process record")
     identity = parts[1] if len(parts) > 1 and parts[1] else None
     _reap_pid_tree(pid, identity)
+
+
+def _reap_recorded_pip_process(pip_pid_path: Path) -> None:
+    """Reap the pip tree recorded by the worker, if the worker started pip."""
+    _reap_recorded_process(pip_pid_path)
+
+
+def _write_pid_record(path: Path, pid: int, identity: Optional[str]) -> None:
+    """Record a launched PID with its identity for cross-process recovery."""
+    with path.open("w", encoding="utf-8") as stream:
+        stream.write("%d:%s" % (pid, identity or ""))
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _quarantine_path(mutex: PackageMutex) -> Path:
+    return mutex.path.with_name(mutex.path.name + ".unverified")
+
+
+def _read_pid_record(path: Path) -> Optional[Tuple[int, Optional[str]]]:
+    """Read a ``pid:identity`` record; return ``None`` when no process was launched."""
+    try:
+        recorded = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not recorded:
+        return None
+    parts = recorded.split(":", 1)
+    try:
+        return int(parts[0]), (parts[1] or None if len(parts) > 1 else None)
+    except ValueError:
+        return None
+
+
+def _write_package_quarantine(
+    mutex: PackageMutex,
+    worker_pid_path: Path,
+    pip_pid_path: Path,
+    errors: Sequence[str],
+) -> None:
+    """Durably block future package operations after an unverified cleanup.
+
+    The in-process mutex reference dies with the CLI, so the OS lock alone is
+    not enough: without this marker the next run could delete the stale commit
+    token and replay the same mutation while an orphaned process still writes.
+    The launched PIDs and identities are embedded so recovery works even after
+    the transient PID files are removed.
+    """
+    path = _quarantine_path(mutex)
+    payload = json.dumps(
+        {
+            "version": 1,
+            "worker": _read_pid_record(worker_pid_path),
+            "pip": _read_pid_record(pip_pid_path),
+            "errors": list(errors),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    stage = path.with_name(path.name + ".stage-" + uuid.uuid4().hex)
+    with stage.open("xb") as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.link(str(stage), str(path))
+    _fsync_directory(path.parent)
+    _durable_unlink(stage)
+
+
+def _read_package_quarantine(path: Path) -> Dict[str, Any]:
+    content, _identity = _read_independent_file(path)
+    if len(content) > 64 * 1024:
+        raise RuntimeError("package quarantine record is too large")
+    record = json.loads(content.decode("utf-8"))
+    if (
+        not isinstance(record, dict)
+        or record.get("version") != 1
+        or not isinstance(record.get("errors"), list)
+        or not isinstance(record.get("worker"), (list, type(None)))
+        or not isinstance(record.get("pip"), (list, type(None)))
+    ):
+        raise RuntimeError("invalid package quarantine record")
+    return record
+
+
+def _reap_recorded_identity(record: Any) -> None:
+    """Reap a quarantined ``[pid, identity]`` pair, if one was recorded."""
+    if not isinstance(record, list) or len(record) != 2:
+        return
+    try:
+        pid = int(record[0])
+    except (TypeError, ValueError):
+        raise RuntimeError("quarantined process identity is invalid")
+    identity = record[1] if isinstance(record[1], str) and record[1] else None
+    _reap_pid_tree(pid, identity)
+
+
+def _recover_package_quarantine(ctx: InstallContext, mutex: PackageMutex) -> None:
+    """Reap trees left unverified by a previous run before any mutation resumes."""
+    path = _quarantine_path(mutex)
+    if not path.exists():
+        return
+    record = _read_package_quarantine(path)
+    # Any failure keeps the marker in place and blocks package operations.
+    _reap_recorded_identity(record["worker"])
+    _reap_recorded_identity(record["pip"])
+    _durable_unlink(path)
 
 
 def _run_target_owned_pip_command(
@@ -1628,6 +1786,7 @@ def _run_target_owned_pip_command(
     token: str,
     pip_timeout: float = _PIP_CHILD_TIMEOUT_SECONDS,
     worker_timeout: float = _PIP_WORKER_TIMEOUT_SECONDS,
+    worker_pid_path: Optional[Path] = None,
 ) -> None:
     """Revalidate and mutate inside one target-interpreter process.
 
@@ -1780,10 +1939,6 @@ _pip_runner = json.loads(sys.argv[6])
 _pip_kwargs = {"stdout": _pip_subprocess.PIPE, "stderr": _pip_subprocess.PIPE, "universal_newlines": True}
 if os.name != "nt":
     _pip_kwargs["start_new_session"] = True
-# Announce the launch before Popen so a cancellation in the Popen-to-record
-# window is treated as an unverified tree instead of silently releasing the lock.
-with open(_pip_pid_path, "w", encoding="utf-8") as _record:
-    _record.write("launching")
 import importlib.util as _importlib_util
 if _importlib_util.find_spec("pip") is not None:
     _pip_command = [sys.executable, "-m", "pip"]
@@ -1792,8 +1947,15 @@ elif _pip_runner:
     # Identity/fingerprint checks above and below stay in this target process.
     _pip_command = list(_pip_runner) + ["--python", sys.executable]
 else:
+    # No process will be created: leave no record so the parent can release
+    # ownership normally instead of treating a non-existent tree as unverified.
     sys.stderr.write("target interpreter has no pip and no pip-enabled runner is available\n")
     raise SystemExit(90)
+# Announce the launch immediately before Popen so a cancellation in the
+# Popen-to-record window is treated as an unverified tree instead of silently
+# releasing the lock.
+with open(_pip_pid_path, "w", encoding="utf-8") as _record:
+    _record.write("launching")
 _pip = _pip_subprocess.Popen(_pip_command + list(_arguments), **_pip_kwargs)
 with open(_pip_pid_path, "w", encoding="utf-8") as _record:
     _record.write("%d:%s" % (_pip.pid, _pip_identity(_pip.pid) or ""))
@@ -1825,6 +1987,8 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
 """
     )
     pip_pid_path = token_path.with_name(token_path.name + ".pip-pid")
+    if worker_pid_path is None:
+        worker_pid_path = token_path.with_name(token_path.name + ".worker-pid")
     pip_runner = json.dumps(_pip_runner_command())
     process = subprocess.Popen(
         [
@@ -1843,14 +2007,22 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
         universal_newlines=True,
         **_worker_process_kwargs(),
     )
-    worker_identity = _pid_identity(process.pid)
+    worker_identity: Optional[str] = None
     outcome = ""
     error_text = ""
     stdout = ""
     stderr = ""
     observed: Any = None
     cleanup_errors: List[str] = []
+    interrupted: Optional[BaseException] = None
     try:
+        # Capture identity and process group while the worker is still live.
+        # After communicate() reaps it neither can be resolved from its PID,
+        # so doing this inside the try also keeps Ctrl-C from bypassing them.
+        worker_identity = _pid_identity(process.pid)
+        _write_pid_record(worker_pid_path, process.pid, worker_identity)
+        if os.name != "nt":
+            _capture_worker_pgid(process)
         stdout, stderr = process.communicate(timeout=worker_timeout)
         if process.returncode:
             outcome = "worker_status"
@@ -1866,11 +2038,20 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
     except Exception as error:
         outcome = "exception"
         error_text = str(error)
+    except BaseException as error:  # noqa: BLE001 - re-raised after cleanup
+        # KeyboardInterrupt/SystemExit reach here. Convert to an ordinary
+        # outcome so the finally block can flag ownership before re-raising.
+        outcome = "interrupt"
+        interrupted = error
     finally:
         # Interrupt (BaseException), timeout, and error paths all reach here.
         # Attempt BOTH cleanup trees even if the first fails, capture each
         # failure, and never let a cleanup error replace the original outcome.
         if outcome != "success":
+            # Capture the PGID while the worker may still be live. The reaper
+            # reads it from _WORKER_PGIDS even after communicate reaped the PID.
+            if os.name != "nt" and process.pid not in _WORKER_PGIDS:
+                _capture_worker_pgid(process)
             for reap in (
                 lambda: _reap_worker_process_tree(process, worker_identity),
                 lambda: _reap_recorded_pip_process(pip_pid_path),
@@ -1879,16 +2060,33 @@ print(json.dumps(after, sort_keys=True, separators=(",", ":")))
                     reap()
                 except BaseException as error:  # noqa: BLE001 - log, do not mask
                     cleanup_errors.append(str(error))
+        if cleanup_errors:
+            # Fail-closed: flag the owning mutex while still inside finally so
+            # an interrupt cannot skip it. Its context manager then retains
+            # ownership rather than releasing it while a tree may still write.
+            mutex = _ACTIVE_PACKAGE_MUTEXES.pop(str(token_path), None)
+            if mutex is not None:
+                mutex.retain = True
+                # The PID records must outlive this process: on the next run
+                # the quarantine is reaped BEFORE the stale commit token can
+                # be removed and the same mutation replayed.
+                try:
+                    _write_package_quarantine(
+                        mutex, worker_pid_path, pip_pid_path, cleanup_errors
+                    )
+                except OSError:
+                    pass
         try:
             pip_pid_path.unlink()
         except OSError:
             pass
-    if cleanup_errors:
-        # Fail-closed: flag the owning mutex so its context manager retains
-        # ownership rather than releasing it while a tree may still write.
-        mutex = _ACTIVE_PACKAGE_MUTEXES.pop(str(token_path), None)
-        if mutex is not None:
-            mutex.retain = True
+        try:
+            worker_pid_path.unlink()
+        except OSError:
+            pass
+        _WORKER_PGIDS.pop(process.pid, None)
+    if interrupted is not None:
+        raise interrupted
     unverified = "; package process tree cleanup unverified" if cleanup_errors else ""
     if outcome == "worker_status":
         detail = (stderr or "").strip()[:1024]
@@ -1983,11 +2181,15 @@ def _acquire_package_mutex(ctx: InstallContext, timeout: float = 10.0) -> Packag
             mutex = PackageMutex(path, stream, identity)
             try:
                 _require_package_mutex_identity(ctx, mutex)
+                _recover_package_quarantine(ctx, mutex)
                 _reconcile_package_operation_token(ctx, mutex)
                 _reconcile_package_commit_token(ctx, mutex)
                 _reconcile_package_rollback_plan(ctx, mutex)
-            except Exception:
-                mutex.release()
+            except BaseException:
+                if mutex.retain:
+                    _RETAINED_PACKAGE_MUTEXES.append(mutex)
+                else:
+                    mutex.release()
                 raise
             return mutex
         except (OSError, IOError):
