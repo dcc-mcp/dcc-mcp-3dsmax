@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import inspect
 import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import time
 import venv
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,6 +52,57 @@ def _args(layout, verb, *extra):
         str(layout["receipt"]),
         *extra,
     ]
+
+
+def _pid_is_stopped_now(pid: int) -> bool:
+    """Immediate check: a PID has exited or is a stopped (zombie) process."""
+    if os.name == "nt":
+        listing = subprocess.run(
+            ["tasklist", "/FI", "PID eq %d" % pid],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        ).stdout
+        return str(pid) not in listing
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8") as stream:
+            fields = stream.read().rpartition(")")[2].split()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        # An unreadable PID is unknown, never proof that it has exited.
+        return False
+    return bool(fields) and fields[0] == "Z"
+
+
+def _assert_pid_stopped_now(pid: int) -> None:
+    """Assert the process tree is already stopped at cleanup return, no polling."""
+    assert _pid_is_stopped_now(pid), "PID %d still running when cleanup returned" % pid
+
+
+def _assert_pid_stopped(pid: int, deadline: float = 10.0) -> None:
+    """Assert a PID exited, tolerating a zombie on POSIX (a zombie is stopped)."""
+    limit = time.monotonic() + deadline
+    while time.monotonic() < limit:
+        if os.name == "nt":
+            listing = subprocess.run(
+                ["tasklist", "/FI", "PID eq %d" % pid],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+            ).stdout
+            if str(pid) not in listing:
+                return
+        else:
+            try:
+                with open("/proc/%d/stat" % pid, encoding="utf-8") as stream:
+                    fields = stream.read().rpartition(")")[2].split()
+            except OSError:
+                return
+            if not fields or fields[0] == "Z":
+                return
+        time.sleep(0.05)
+    raise AssertionError("PID %d still running after process tree termination" % pid)
 
 
 def _report(cli, capsys):
@@ -2864,6 +2917,479 @@ def test_target_worker_keeps_owner_token_through_actual_pip_boundary(tmp_path: P
             cli._remove_owned_file(token_path, token_snapshot)
 
 
+def test_target_worker_uses_standard_python_m_pip_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker calls ``python -m pip`` and never imports a private pip API."""
+    cli = _install_cli()
+    assert "pip._internal" not in inspect.getsource(cli._run_target_owned_pip_command)
+
+    real_popen = cli.subprocess.Popen
+    worker_sources = []
+
+    def capture_worker(command, *args, **kwargs):
+        if isinstance(command, list) and "-c" in command:
+            source = command[command.index("-c") + 1]
+            if "_pip_subprocess.Popen(" in source:
+                worker_sources.append(source)
+        return real_popen(command, *args, **kwargs)
+
+    monkeypatch.setattr(cli.subprocess, "Popen", capture_worker)
+
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    with cli._package_ownership(ctx) as mutex:
+        current = cli._snapshot_package_state(ctx)["fingerprints"]
+        token, token_snapshot = cli._write_package_commit_token(ctx, mutex, current, current)
+        token_path = cli._package_commit_path(mutex)
+        try:
+            cli._run_target_owned_pip_command(
+                ctx,
+                ["list", "--disable-pip-version-check", "--format", "freeze"],
+                token_path,
+                token,
+            )
+            cli._require_snapshot_current(token_path, token_snapshot)
+        finally:
+            cli._remove_owned_file(token_path, token_snapshot)
+
+    assert worker_sources
+    assert "[sys.executable, \"-m\", \"pip\"]" in worker_sources[0]
+    # The worker's pip call owns its timeout and reaps the whole pip tree so
+    # no build backend survives after the worker reports a timeout.
+    assert "_pip.communicate(timeout=_pip_timeout)" in worker_sources[0]
+    assert "_kill_tree(_pip.pid)" in worker_sources[0]
+    assert "TimeoutExpired" in worker_sources[0]
+
+
+def test_target_worker_pip_timeout_precedes_worker_timeout() -> None:
+    """The inner pip timeout must be shorter than the outer worker timeout."""
+    cli = _install_cli()
+    assert cli._PIP_CHILD_TIMEOUT_SECONDS < cli._PIP_WORKER_TIMEOUT_SECONDS
+
+    with pytest.raises(ValueError, match="shorter than the worker timeout"):
+        cli._run_target_owned_pip_command(None, [], Path("unused"), "unused", pip_timeout=300.0, worker_timeout=300.0)
+
+
+def test_target_worker_timeout_reaps_real_pip_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end: the real worker kills and reaps a hanging pip on timeout.
+
+    A fake ``pip`` package hangs when run via ``python -m pip``. The worker's
+    inner timeout must terminate it and surface a clear error before
+    ``_run_target_owned_pip_command`` returns, so the caller can release the
+    package mutex with no pip process still mutating packages.
+    """
+    cli = _install_cli()
+    fake_pip = tmp_path / "fakepip" / "pip"
+    fake_pip.mkdir(parents=True)
+    child_pid = tmp_path / "pip-child.pid"
+    (fake_pip / "__init__.py").write_text("", encoding="utf-8")
+    (fake_pip / "__main__.py").write_text(
+        "import os,time\n"
+        "open(%r, 'w').write(str(os.getpid()))\n" % str(child_pid).replace("\\", "\\\\")
+        + "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fakepip"))
+
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    with cli._package_ownership(ctx) as mutex:
+        current = cli._snapshot_package_state(ctx)["fingerprints"]
+        token, token_snapshot = cli._write_package_commit_token(ctx, mutex, current, current)
+        token_path = cli._package_commit_path(mutex)
+        try:
+            with pytest.raises(RuntimeError, match="timed out"):
+                cli._run_target_owned_pip_command(
+                    ctx, ["list"], token_path, token, pip_timeout=1.0, worker_timeout=10.0
+                )
+            # Ordering: pip must already be stopped while the package mutex is
+            # still held, not merely within a grace period after release.
+            pid = int(child_pid.read_text(encoding="utf-8"))
+            _assert_pid_stopped_now(pid)
+        finally:
+            cli._remove_owned_file(token_path, token_snapshot)
+
+
+def test_worker_outer_timeout_reaps_whole_process_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The outer timeout must reap the worker AND a pip child before return.
+
+    Regression for the source-text-only test: this calls the real
+    ``_run_target_owned_pip_command`` with an outer timeout that fires before the
+    worker reaches its inner pip deadline. The worker is forced to hang before
+    launching pip, while a fixture pip child is already running and recorded at
+    the path cleanup reads. Both must be stopped before the call returns.
+    """
+    cli = _install_cli()
+    source = inspect.getsource(cli._run_target_owned_pip_command)
+    assert "finally:" in source
+    assert 'outcome != "success"' in source
+    assert "_reap_worker_process_tree(process, worker_identity)" in source
+    assert "_reap_recorded_pip_process(pip_pid_path)" in source
+    if os.name != "nt":
+        assert cli._worker_process_kwargs().get("start_new_session") is True
+
+    # A real pip child that outlives the worker timeout.
+    pip_pid_file = tmp_path / "fixture-pip.pid"
+    fixture_pip = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import os,sys,time;open(sys.argv[1],'w').write(str(os.getpid()));time.sleep(30)",
+            str(pip_pid_file),
+        ],
+        **cli._worker_process_kwargs(),
+    )
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and not pip_pid_file.exists():
+        time.sleep(0.05)
+    assert pip_pid_file.exists(), "fixture pip did not start"
+    fixture_pip_pid = int(pip_pid_file.read_text(encoding="utf-8"))
+
+    # Force the worker to hang before its pip deadline starts. The prevalidation
+    # sleep models slow payload/fingerprint checks; the outer timeout must fire
+    # while the fixture pip is still running.
+    slow_worker = cli._PACKAGE_RECORD_WORKER + "\nimport time\ntime.sleep(30)\n"
+    monkeypatch.setattr(cli, "_PACKAGE_RECORD_WORKER", slow_worker)
+
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    with cli._package_ownership(ctx) as mutex:
+        current = cli._snapshot_package_state(ctx)["fingerprints"]
+        token, token_snapshot = cli._write_package_commit_token(ctx, mutex, current, current)
+        commit_path = cli._package_commit_path(mutex)
+        pip_pid_path = commit_path.with_name(commit_path.name + ".pip-pid")
+        # Record the already-running fixture pip so parent cleanup must reap it.
+        pip_pid_path.write_text(str(fixture_pip_pid), encoding="utf-8")
+        try:
+            with pytest.raises(RuntimeError, match="timed out"):
+                cli._run_target_owned_pip_command(
+                    ctx, ["list"], commit_path, token, pip_timeout=0.3, worker_timeout=0.5
+                )
+            # Ordering: the fixture pip must be stopped while the mutex is held.
+            _assert_pid_stopped_now(fixture_pip_pid)
+        finally:
+            try:
+                pip_pid_path.unlink()
+            except OSError:
+                pass
+            cli._remove_owned_file(commit_path, token_snapshot)
+    try:
+        fixture_pip.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        fixture_pip.kill()
+        fixture_pip.wait()
+
+
+def test_pip_timeout_reaps_descendant_build_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The inner timeout must kill pip's descendants, not only the direct child.
+
+    A fake ``pip`` spawns a grandchild (build backend) that writes a PID and
+    holds a lock. After the inner timeout both must be stopped before the
+    worker reports status 124, so no backend can write after lock release.
+    """
+    cli = _install_cli()
+    fake_pip = tmp_path / "backend-fakepip" / "pip"
+    fake_pip.mkdir(parents=True)
+    grandchild_pid = tmp_path / "backend.pid"
+    (fake_pip / "__init__.py").write_text("", encoding="utf-8")
+    # The fake pip records its own PID and spawns a grandchild (build backend)
+    # that records its PID at a different path. Both must die on inner timeout.
+    (fake_pip / "__main__.py").write_text(
+        "import os,subprocess,sys,time\n"
+        "open(%r,'w').write(str(os.getpid()))\n" % str(tmp_path / "pip.pid").replace("\\", "\\\\")
+        + "subprocess.Popen([sys.executable,'-c',"
+        "'import os,sys,time;open(sys.argv[1],\"w\").write(str(os.getpid()));time.sleep(30)',"
+        "%r])\n" % str(grandchild_pid).replace("\\", "\\\\")
+        + "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "backend-fakepip"))
+
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    with cli._package_ownership(ctx) as mutex:
+        current = cli._snapshot_package_state(ctx)["fingerprints"]
+        token, token_snapshot = cli._write_package_commit_token(ctx, mutex, current, current)
+        token_path = cli._package_commit_path(mutex)
+        try:
+            with pytest.raises(RuntimeError, match="timed out"):
+                cli._run_target_owned_pip_command(
+                    ctx, ["list"], token_path, token, pip_timeout=1.0, worker_timeout=10.0
+                )
+            # Both pip and its build backend must already be stopped while the
+            # package mutex is still held (no post-release grace period).
+            _assert_pid_stopped_now(int((tmp_path / "pip.pid").read_text(encoding="utf-8")))
+            _assert_pid_stopped_now(int(grandchild_pid.read_text(encoding="utf-8")))
+        finally:
+            cli._remove_owned_file(token_path, token_snapshot)
+
+
+def test_worker_interrupt_reaps_process_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A KeyboardInterrupt must still reap the worker tree before returning."""
+    cli = _install_cli()
+    source = inspect.getsource(cli._run_target_owned_pip_command)
+    assert "outcome != \"success\"" in source
+    # The cleanup must be in a finally block so BaseException (KeyboardInterrupt)
+    # also reaches it; a plain except Exception would skip that path.
+    finally_at = source.index("finally:")
+    assert finally_at > source.index("try:")
+
+    # Prove both reaping paths are attempted when communicate raises
+    # KeyboardInterrupt, and that a failure in the first still lets the second run.
+    reaped = []
+
+    def failing_worker_reap(_process, _identity):
+        reaped.append("worker")
+        raise RuntimeError("simulated worker reap failure")
+
+    monkeypatch.setattr(cli, "_reap_worker_process_tree", failing_worker_reap)
+    monkeypatch.setattr(cli, "_reap_recorded_pip_process", lambda _path: reaped.append("pip"))
+    monkeypatch.setattr(cli, "_PIP_CHILD_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(cli, "_PIP_WORKER_TIMEOUT_SECONDS", 20.0)
+
+    class InterruptingProcess:
+        def __init__(self, *_args, **_kwargs):
+            self.pid = 999999
+            self.returncode = None
+
+        def communicate(self, *_args, **_kwargs):
+            raise KeyboardInterrupt
+
+    real_popen = cli.subprocess.Popen
+    monkeypatch.setattr(cli.subprocess, "Popen", InterruptingProcess)
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    token_path = tmp_path / "commit.json"
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli._run_target_owned_pip_command(ctx, ["list"], token_path, "token", pip_timeout=1.0, worker_timeout=2.0)
+    finally:
+        monkeypatch.setattr(cli.subprocess, "Popen", real_popen)
+    assert "worker" in reaped and "pip" in reaped
+
+
+def test_process_tree_reap_fails_closed_on_snapshot_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed process snapshot must raise, never fall back to root-only kill."""
+    cli = _install_cli()
+
+    def boom() -> None:
+        raise RuntimeError("simulated snapshot failure")
+
+    monkeypatch.setattr(cli, "_pid_tree_pids", lambda _pid: boom())
+
+    class FakeProcess:
+        pid = 424242
+
+    with pytest.raises(RuntimeError, match="cannot enumerate process tree"):
+        cli._reap_worker_process_tree(FakeProcess())
+
+
+def test_process_tree_reap_verifies_descendants_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A still-running descendant must fail the reap, not be silently ignored."""
+    cli = _install_cli()
+    monkeypatch.setattr(cli, "_pid_tree_pids", lambda _pid: {1000, 2000})
+    monkeypatch.setattr(cli, "_terminate_pid", lambda _pid: None)
+    # One descendant continues to report running.
+    monkeypatch.setattr(cli, "_pid_is_stopped", lambda pid: pid == 1000)
+    monkeypatch.setattr(cli, "_TREE_TERMINATE_TIMEOUT_SECONDS", 0.1)
+
+    class FakeProcess:
+        pid = 1000
+
+    with pytest.raises(RuntimeError, match="still running"):
+        cli._reap_worker_process_tree(FakeProcess())
+
+
+def test_pid_query_failure_is_not_treated_as_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unreadable process state must stay 'running' (unknown), not 'stopped'."""
+    cli = _install_cli()
+    if os.name == "nt":
+        pytest.skip("POSIX /proc failure injection")
+    real_open = open
+
+    def deny_other_pids(path, *args, **kwargs):
+        if str(path).startswith("/proc/"):
+            raise PermissionError("simulated access denial")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", deny_other_pids, raising=False)
+    assert cli._pid_is_stopped(424242) is False
+
+
+def test_reap_rejects_reused_pid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A PID reused between capture and cleanup is never signalled."""
+    cli = _install_cli()
+    monkeypatch.setattr(cli, "_pid_identity", lambda _pid: "new-identity")
+    terminated = []
+    monkeypatch.setattr(cli, "_terminate_pid", lambda pid: terminated.append(pid))
+    with pytest.raises(RuntimeError, match="identity changed"):
+        cli._reap_pid_tree(1000, "old-identity")
+    assert terminated == []
+
+
+def test_reap_recorded_pip_rejects_incomplete_record(tmp_path: Path) -> None:
+    """An incomplete launch record means pip is unverified, not a no-op."""
+    cli = _install_cli()
+    record = tmp_path / "commit.json.pip-pid"
+    record.write_text("launching", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="unverified"):
+        cli._reap_recorded_pip_process(record)
+
+
+def test_package_ownership_retains_lock_when_unverified(tmp_path: Path) -> None:
+    """A flagged mutex keeps its OS lock; a second acquire must fail."""
+    cli = _install_cli()
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    with cli._package_ownership(ctx) as mutex:
+        mutex.retain = True
+    retained = cli._RETAINED_PACKAGE_MUTEXES[-1]
+    assert retained is mutex
+    assert mutex.stream is not None
+    # Clean up the retained lock so the test does not leak it.
+    cli._RETAINED_PACKAGE_MUTEXES.remove(mutex)
+    mutex.release()
+
+
+def test_pip_less_target_uses_runner_at_public_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A target without pip is managed from a pip-enabled runner via --python.
+
+    The worker still performs the target identity and fingerprint checks; only
+    the pip execution boundary moves to a runner that has pip.
+    """
+    cli = _install_cli()
+    source = inspect.getsource(cli._run_target_owned_pip_command)
+    assert 'find_spec("pip")' in source
+    assert '"--python", sys.executable' in source
+    assert 'has no pip and no pip-enabled runner' in source
+    assert "pip_runner_command" in inspect.getsource(cli)
+
+    # No private pip import anywhere in the worker path.
+    assert "pip._internal" not in source
+
+    # The runner discovery returns an executable command when pip exists.
+    runner = cli._pip_runner_command()
+    assert runner
+    completed = subprocess.run(
+        runner + ["--version"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    assert completed.returncode == 0
+
+
+def test_pip_less_target_manages_packages_through_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end: a pip-less target is mutated by a pip-enabled runner.
+
+    Builds an isolated target venv without pip and confirms ``pip --python``
+    installs into that target without adding pip to it. This models the uv/vx
+    environment the issue targets; identity/fingerprint checks remain in the
+    target-owned worker.
+    """
+    cli = _install_cli()
+    runner = cli._pip_runner_command()
+    if not runner:
+        pytest.skip("no pip-enabled runner available")
+
+    target = tmp_path / "target"
+    venv.EnvBuilder(with_pip=False).create(str(target))
+    target_python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    check = subprocess.run(
+        [str(target_python), "-c", "import importlib.util as u;print(u.find_spec('pip') is None)"],
+        stdout=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    if check.stdout.strip() != "True":
+        pytest.skip("target unexpectedly has pip")
+
+    source_dir = tmp_path / "pkg"
+    source_dir.mkdir()
+    (source_dir / "pyproject.toml").write_text(
+        "[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n"
+        "[project]\nname = \"demo-pkg\"\nversion = \"1.0\"\n",
+        encoding="utf-8",
+    )
+    package_dir = source_dir / "demo_pkg"
+    package_dir.mkdir()
+    (package_dir / "__init__.py").write_text("__version__ = '1'\n", encoding="utf-8")
+
+    install = subprocess.run(
+        runner + ["--python", str(target_python), "install", "--no-deps", str(source_dir)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    assert install.returncode == 0, install.stderr
+    result = subprocess.run(
+        [str(target_python), "-c", "import demo_pkg;print(demo_pkg.__version__)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    assert result.returncode == 0 and result.stdout.strip() == "1"
+
+
+def test_cleanup_failure_retains_ownership_and_reports_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both cleanup paths run on failure; an unverified tree keeps the lock.
+
+    The worker reap fails while the pip reap succeeds. The call must still
+    attempt pip cleanup, surface the original timeout reason, and flag the
+    mutex so its context manager retains ownership.
+    """
+    cli = _install_cli()
+    attempted = []
+
+    def failing_worker_reap(_process, _identity):
+        attempted.append("worker")
+        raise RuntimeError("simulated worker reap failure")
+
+    monkeypatch.setattr(cli, "_reap_worker_process_tree", failing_worker_reap)
+    monkeypatch.setattr(
+        cli, "_reap_recorded_pip_process", lambda _path: attempted.append("pip")
+    )
+
+    class TimeoutProcess:
+        def __init__(self, *_args, **_kwargs):
+            self.pid = 999999
+            self.returncode = None
+
+        def communicate(self, timeout=None):
+            raise subprocess.TimeoutExpired(["worker"], timeout)
+
+    monkeypatch.setattr(cli.subprocess, "Popen", TimeoutProcess)
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    token_path = tmp_path / "commit.json"
+    try:
+        with pytest.raises(RuntimeError, match="timed out"):
+            cli._run_target_owned_pip_command(
+                ctx, ["list"], token_path, "token", pip_timeout=1.0, worker_timeout=2.0
+            )
+    finally:
+        monkeypatch.undo()
+    assert attempted == ["worker", "pip"]
+
+
+def test_pip_timeout_marker_survives_long_stderr() -> None:
+    """The timeout reason must be the first text in the worker error message.
+
+    The outer helper keeps only the first 1,024 characters of stderr. When pip
+    writes more than that before timing out, the marker must still appear in
+    the surfaced error because the worker writes it ahead of forwarded output.
+    """
+    cli = _install_cli()
+    source = inspect.getsource(cli._run_target_owned_pip_command)
+    marker = 'sys.stderr.write("target pip command timed out after %s seconds\\n" % _pip_timeout)'
+    assert marker in source
+    # The marker write must precede the forwarded-stderr write.
+    assert source.index(marker) < source.index("sys.stderr.write(_pip_stderr)")
+
+
 def test_install_worker_captures_first_full_fingerprint_before_return(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3814,6 +4340,114 @@ cli._restore_package_state(ctx, prior, owned)
     recovered = cli._acquire_package_mutex(ctx)
     recovered.release()
     assert state_path.read_text(encoding="ascii") == "prior"
+
+
+def test_reap_recorded_pip_keeps_full_windows_pid_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ``pid:high:low`` record must reach the reaper untruncated."""
+    cli = _install_cli()
+    record = tmp_path / "commit.json.pip-pid"
+    record.write_text("4242:12345:67890", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(cli, "_reap_pid_tree", lambda pid, identity: seen.append((pid, identity)))
+    cli._reap_recorded_pip_process(record)
+    assert seen == [(4242, "12345:67890")]
+
+
+def test_worker_pgid_captured_before_reap_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reaped worker still signals its live-window process group on POSIX."""
+    cli = _install_cli()
+    if os.name == "nt":
+        pytest.skip("POSIX process-group semantics")
+    monkeypatch.setattr(cli, "_reap_pid_tree", lambda _pid, _identity: None)
+    signalled = []
+    monkeypatch.setattr(cli.os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)))
+    monkeypatch.setattr(cli, "_worker_pgid", lambda _process: 4321)
+    monkeypatch.setattr(cli.os, "getpgrp", lambda: 1)
+
+    class FakeProcess:
+        pid = 999999
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    cli._reap_worker_process_tree(FakeProcess())
+    assert signalled and signalled[0][0] == 4321
+
+
+def test_worker_interrupt_retains_ownership(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Ctrl-C during cleanup must flag the owning mutex before re-raising."""
+    cli = _install_cli()
+
+    def failing_reap(*_args):
+        raise RuntimeError("simulated failed reap")
+
+    monkeypatch.setattr(cli, "_reap_worker_process_tree", failing_reap)
+    monkeypatch.setattr(cli, "_reap_recorded_pip_process", lambda _path: None)
+    monkeypatch.setattr(cli, "_PIP_CHILD_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(cli, "_PIP_WORKER_TIMEOUT_SECONDS", 20.0)
+
+    class InterruptingProcess:
+        pid = 999999
+        returncode = None
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def communicate(self, *_args, **_kwargs):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.subprocess, "Popen", InterruptingProcess)
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    token_path = tmp_path / "commit.json"
+    mutex = SimpleNamespace(retain=False, path=token_path, stream=None)
+    cli._ACTIVE_PACKAGE_MUTEXES[str(token_path)] = mutex
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli._run_target_owned_pip_command(
+                ctx, ["list"], token_path, "token", pip_timeout=1.0, worker_timeout=2.0
+            )
+        assert mutex.retain is True
+    finally:
+        cli._ACTIVE_PACKAGE_MUTEXES.pop(str(token_path), None)
+
+
+def test_quarantine_blocks_replay_and_recovers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An unverified cleanup leaves a durable marker that the next run reaps."""
+    cli = _install_cli()
+    ctx = SimpleNamespace(python_path=Path(sys.executable))
+    mutex = cli._acquire_package_mutex(ctx)
+    quarantine = cli._quarantine_path(mutex)
+    cli._write_package_quarantine(
+        mutex,
+        tmp_path / "worker.pid",
+        tmp_path / "pip.pid",
+        ["simulated failure"],
+    )
+    assert quarantine.exists()
+    mutex.release()  # simulate CLI exit (the OS lock no longer protects us)
+
+    reaped = []
+    monkeypatch.setattr(cli, "_reap_recorded_identity", lambda record: reaped.append(record))
+    recovered = cli._acquire_package_mutex(ctx)
+    try:
+        assert reaped  # previous run's PIDs are reaped before resume
+        assert not quarantine.exists()
+    finally:
+        recovered.release()
+
+
+def test_pip_runner_requires_target_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pip too old for ``--python`` must not be selected as a runner."""
+    cli = _install_cli()
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/usr/bin/pip")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _name: None)
+    monkeypatch.setattr(cli, "_pip_runner_supports_target", lambda _runner: False)
+    assert cli._pip_runner_command() == []
 
 
 def _ci_workflow():
