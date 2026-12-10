@@ -41,6 +41,39 @@ def test_documented_install_surfaces_use_feedback_forwarder_floor():
         assert expected_server in text.replace(" ", "")
 
 
+def test_readme_cli_install_guards_core_baseline_and_live_instance_identity():
+    """CLI examples must fail closed on an old adapter and bind the live host."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    # The published 0.2.19 artifact and the online catalog still pin an older
+    # Core; the documented plan check must reject them before --execute.
+    assert "core_requirement" in text
+    assert "min_core_version" in text
+    assert "0.22.2" in text
+
+    # A specifier must be satisfiable and must not admit a below-floor Core;
+    # a min-only or substring check admits contradictory ranges such as
+    # >=0.22.3,==0.22.2. The plan must also be pinned before --execute.
+    assert "$admitsFloorOrHigher" in text
+    assert "if ($cand -lt $floor) { return $false }" in text
+    assert "'=='" in text and "'!='" in text
+    assert "adapter.min_core_version" in text
+    assert "--version $adapterVersion" in text
+    assert "adapter.install.sha256" in text
+
+    # verify selects by DCC type alone and omits the probed instance from its
+    # report, so docs must probe the intended instance_id explicitly. In
+    # sidecar mode pid is the sidecar, while host_pid is the watched 3ds Max;
+    # the sample must actually derive the host PID from the install path.
+    assert "dccmcp list" in text
+    assert "instance_id" in text
+    assert "host_pid" in text
+    assert "$expectedHostPid" in text
+    assert "Get-CimInstance Win32_Process" in text
+    assert "wait-ready" in text
+    assert "--instance-id" in text
+
+
 def test_adapter_registration_does_not_override_core_feedback_forwarder():
     """The shared Core registration remains the only feedback tool owner."""
     from dcc_mcp_3dsmax import _registration
