@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.2.20](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.19...v0.2.20) (2026-12-11)
+
+
+### Bug Fixes
+
+* forward the 3ds Max host version ([b514452](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/b51445295fe5740fca23ebd640430f677f0342a8))
+* **install:** harden pip process-tree cleanup and ownership recovery ([c86dfd3](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/c86dfd3349d2a4e0dc365c8dc810131084f36338))
+* **install:** reap full pip tree on every failure path before releasing package lock ([7693527](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/769352705fc187b2175bda5cb775400f88c19d6a))
+* **install:** reap pip child before releasing package ownership on timeout ([a34062f](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/a34062f8188e8e5ffe5049a0bb2201fdf55490d6))
+* **install:** reap pip process tree on outer worker timeout and preserve timeout reason ([e09e037](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/e09e0372b88c61a4c39ee952576341986269b8a3))
+* **install:** replace private pip API with python -m pip worker boundary ([2621ca4](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/2621ca42c7900d28772286b3e066f0a23a99e659))
+* **install:** replace private pip API with python -m pip worker boundary ([fc621b6](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/fc621b6338ee6c18c808885e403c7425f020b482))
+* **install:** verify process trees before releasing package ownership ([117147e](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/117147ef487a4841a74220dc9ceb467757058301))
+* raise 3ds Max Core and Server baseline to 0.22.2 ([#247](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/247)) ([0aebd3c](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/0aebd3c86354ef8f79939f42d22c9f5e6804e3e6))
+* require dcc-mcp-core 0.22.2 for the shared registry ([#250](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/250)) ([b32fdeb](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/b32fdeb2d01552ea83783bf2e62b1ab307818950))
+
+
+### Documentation
+
+* fail closed on stale Core pin and bind verify to intended host ([895b85b](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/895b85bef74ff69fc53bc76bd98d1fb4b7de4c2d))
+* make CLI the standard install path ([04d9b46](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/04d9b468ab2acbfe48a1219b9a4c5e9a2a0b2920))
+* make CLI the standard install path ([3f557ff](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/3f557ff18ed6cf9b34de805db484163a2b735cbf))
+* make dccmcp CLI the standard install and verify path ([a8e87e8](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/a8e87e807baf380b33ecc5bbb3bd20187b2dfb98))
+* pass explicit host and interpreter to verify example ([cc89540](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/cc8954004989f340710924da428c24689f6a4e30))
+* refresh the generated DCC-MCP host matrix pointer ([#244](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/244)) ([35ba1cc](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/35ba1cc4c96e3aa245a02037d0bb1a48e59d4ced))
+* reject Core specifier bypasses and match the host process ([3d86e5d](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/3d86e5d2221783b34480749bf8a8f02a092f0349))
+* validate Core constraints, pin the plan, and bind the host PID ([30752f4](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/30752f4d51a85aac6090cb9f260751c1d1582ef7))
+* validate Core specifier and probe the intended live instance ([3079d09](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/3079d09b7d38e405757e431d7ddd7b3d3cc755a1))
+
 ## [0.2.19](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.18...v0.2.19) (2026-10-29)
 
 
