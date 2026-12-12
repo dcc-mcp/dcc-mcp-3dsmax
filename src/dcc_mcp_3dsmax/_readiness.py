@@ -103,6 +103,9 @@ class ReadinessBinder:
         self.bound_dispatcher: Any = None
         self.dcc_scheduled: bool = False
         self.published_to_server: bool = False
+        # Each bind owns a generation.  Pump callbacks captured by an older
+        # bind are stale and must not flip readiness for the current one.
+        self._generation: int = 0
 
     def report(self) -> dict:
         """Return the current multi-state readiness snapshot (core 0.17.56+)."""
@@ -113,9 +116,25 @@ class ReadinessBinder:
         return self.probe.is_ready()
 
     def bind(self, server: Any) -> bool:
-        """Wire the probe into *server*."""
+        """Wire the probe into *server*.
+
+        Re-binding (e.g. ``attach_dispatcher`` replacing the host dispatcher)
+        invalidates anything earned by the previous binding: the dcc and
+        main-thread-executor bits are cleared and pump callbacks captured by an
+        older bind become stale.  Only a successful probe on the current bind
+        may mark the host ready again.
+        """
         if self.bound_server is server:
             return self.dcc_scheduled
+
+        # Bump the generation first so callbacks still in flight from the old
+        # dispatcher are ignored even if they fire during this rebind.
+        self._generation += 1
+        generation = self._generation
+        self.dcc_scheduled = False
+        self.mark_dcc_ready(False)
+        self.mark_main_thread_executor_ready(False)
+
         self.bound_server = server
 
         server._server.set_readiness_probe(self.probe)
@@ -138,6 +157,10 @@ class ReadinessBinder:
         # main_thread_executor; without this dual-flip the instance
         # diagnoses as host execution not_ready.
         def _on_first_pump() -> None:
+            # Ignore a pump completion captured by a previous bind; only the
+            # current dispatcher's successful probe may flip readiness green.
+            if generation != self._generation:
+                return
             self.mark_dcc_ready()
             self.mark_main_thread_executor_ready()
 
