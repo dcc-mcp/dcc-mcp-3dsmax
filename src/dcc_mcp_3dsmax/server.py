@@ -275,6 +275,7 @@ class MaxMcpServer(DccServerBase):
         if options.execution_bridge is not None:
             self._execution_bridge = options.execution_bridge
             self.register_host_execution_bridge(self._execution_bridge)
+            self._max_dispatcher = self._execution_bridge.dispatcher
             self._readiness.mark_host_execution_bridge_ready()
         else:
             dispatcher = options.dispatcher if options.dispatcher is not None else self._default_host_dispatcher()
@@ -388,13 +389,9 @@ class MaxMcpServer(DccServerBase):
         """Return the 3ds Max version via ``pymxs.runtime.maxVersion()``."""
         return get_3dsmax_version_string()
 
-    def _default_host_dispatcher(self) -> Optional[Any]:
+    def _default_host_dispatcher(self) -> Any:
         """Create the implicit dispatcher for direct ``start_server()`` calls."""
-        try:
-            from dcc_mcp_3dsmax.dispatcher import create_dispatcher  # noqa: PLC0415
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[%s] Could not create default dispatcher: %s", _DCC_NAME, exc)
-            return None
+        from dcc_mcp_3dsmax.dispatcher import create_dispatcher  # noqa: PLC0415
 
         dispatcher, pump = create_dispatcher()
         if pump is None:
@@ -406,15 +403,11 @@ class MaxMcpServer(DccServerBase):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[%s] Max UI pump install failed: %s", _DCC_NAME, exc)
             installed = False
-        if installed:
-            return dispatcher
-
-        self._auto_ui_pump = None
-        logger.warning(
-            "[%s] Default UI dispatcher unavailable because the main-thread pump did not install",
-            _DCC_NAME,
-        )
-        return None
+        if not installed:
+            logger.warning("[%s] UI pump unavailable; waiting for a real main-thread readiness probe", _DCC_NAME)
+        # Only a standalone dispatcher may run inline. An interactive queue with
+        # no working timer must keep the readiness probe pending.
+        return dispatcher
 
     # ── Port property ──────────────────────────────────────────────────
 

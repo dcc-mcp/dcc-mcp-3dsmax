@@ -32,9 +32,14 @@ class MaxUiDispatcher(HostUiDispatcherBase):
         """Expose the core queue used by direct MCP and REST main-thread calls."""
         return self._host_dispatcher
 
-    def attach_pump_controller(self, controller: Any) -> None:
-        """Attach the core pump controller used to schedule host ticks."""
+    def attach_pump_controller(self, controller: Any) -> bool:
+        """Reserve the queue for one timer, on the thread that created it."""
+        if self.is_shutdown or threading.get_ident() != self._owner_thread_ident:
+            return False
+        if self._pump_controller is not None and self._pump_controller is not controller:
+            return False
         self._pump_controller = controller
+        return True
 
     def detach_pump_controller(self, controller: Any = None) -> None:
         """Detach the pump controller when it is stopped."""
@@ -54,9 +59,15 @@ class MaxUiDispatcher(HostUiDispatcherBase):
         return super().drain_queue(budget_ms)
 
     def shutdown(self, reason: str = "Interrupted") -> int:
-        """Stop both the direct HTTP queue and adapter callable queue."""
-        self._host_dispatcher.shutdown()
-        return super().shutdown(reason)
+        """Stop both queues and the timer, including explicitly supplied pumps."""
+        try:
+            self._host_dispatcher.shutdown()
+            return super().shutdown(reason)
+        finally:
+            controller = self._pump_controller
+            if controller is not None:
+                self.detach_pump_controller(controller)
+                controller.stop()
 
     def format_timeout_error(self, request_id: str, affinity: str, timeout_sec: float) -> str:
         """Keep the existing 3ds Max timeout wording."""

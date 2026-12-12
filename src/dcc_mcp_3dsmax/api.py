@@ -8,6 +8,7 @@ via the pymxs Python API.
 from __future__ import annotations
 
 # Import built-in modules
+import inspect
 import logging
 from typing import Any, Callable, Dict
 
@@ -106,6 +107,16 @@ def with_max(func: Callable) -> Callable:
     """
     import functools
 
+    signature = inspect.signature(func)
+    accepts_metadata = any(
+        param.kind == inspect.Parameter.VAR_KEYWORD
+        or (
+            param.name == "_meta"
+            and param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        )
+        for param in signature.parameters.values()
+    )
+
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Dict[str, Any]:
         try:
@@ -115,12 +126,17 @@ def with_max(func: Callable) -> Callable:
         if getattr(pymxs, "runtime", None) is None:
             return max_error("pymxs runtime not available - not running inside 3ds Max")
 
+        # Core may add request metadata even to a tool with a fixed signature.
+        if not accepts_metadata:
+            kwargs.pop("_meta", None)
         try:
             return func(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
             logger.error("Error in %s: %s", func.__name__, exc)
             return max_from_exception(exc)
 
+    # Some call generators inspect the wrapper without following __wrapped__.
+    wrapper.__signature__ = signature
     return wrapper
 
 

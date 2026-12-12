@@ -47,13 +47,14 @@ def start_sidecar_bridge(
     else:
         _install_max_integration()
     dispatcher, pump = create_dispatcher()
-    pump_installed = bool(pump is not None and pump.install())
-    effective_dispatcher = dispatcher if pump is None or pump_installed else None
+    if pump is not None:
+        pump.install()
+    # Passing None would trigger a second install and allow inline readiness.
     discovery_server = start_embedded_server(
         gateway_port=0,
         register_builtins=register_builtins,
         include_bundled=include_bundled,
-        dispatcher=effective_dispatcher,
+        dispatcher=dispatcher,
     )
     qt_bridge = start_qt_bridge(bridge_port)
     discovery_mcp_url = "http://127.0.0.1:{}/mcp".format(discovery_server.port)
@@ -173,7 +174,7 @@ def _stop_embedded_server_if_loaded() -> None:
 
 
 def _uninstall_embedded_pump() -> None:
-    """Uninstall the embedded pump's .NET Timer and reset the singleton cache.
+    """Stop the embedded host timer and reset the singleton cache.
 
     Uses ``sys.modules`` lookup instead of a direct import so that calling
     ``stop_sidecar_bridge()`` alone does not pull in ``dcc_mcp_core``.
@@ -181,9 +182,6 @@ def _uninstall_embedded_pump() -> None:
     pump_mod = sys.modules.get("dcc_mcp_3dsmax.dispatcher.pump")
     if pump_mod is None:
         return
-    _, pump = pump_mod.get_dispatcher()
-    if pump is not None:
-        pump.uninstall()
     pump_mod.reset_dispatcher()
 
 
@@ -199,16 +197,14 @@ def start_embedded_sidecar_bridge(
 
     bridge = start_bridge(bridge_port)
     dispatcher, pump = create_dispatcher()
-    pump_installed = False
     if pump is not None:
-        pump_installed = pump.install()
-    effective_dispatcher = dispatcher if pump is None or pump_installed else None
+        pump.install()
     server = start_server(
         port=int(os.environ.get("DCC_MCP_3DSMAX_PORT", "0")),
         register_builtins=register_builtins,
         include_bundled=include_bundled,
         gateway_port=DEFAULT_GATEWAY_PORT,
-        dispatcher=effective_dispatcher,
+        dispatcher=dispatcher,
     )
     print("dcc-mcp-3dsmax MCP gateway available at http://127.0.0.1:{}/mcp".format(DEFAULT_GATEWAY_PORT))
     return {"bridge": bridge, "dispatcher": dispatcher, "pump": pump, "server": server}
