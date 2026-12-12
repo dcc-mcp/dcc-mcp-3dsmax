@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.21](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.20...v0.2.21) (2026-12-12)
+
+
+### Features
+
+* refresh DCC Buddy branding for 3ds Max ([48f593b](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/48f593b5fefdeae83a3e8e1fba3dece52011e4dd))
+* refresh DCC Buddy branding for 3ds Max ([02f9d65](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/02f9d65d6ffaeefc45bbc2b7f35487e813adec92))
+
+
+### Bug Fixes
+
+* clean up owned legacy and current 3ds Max menus ([e8f9c40](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/e8f9c40b29d3dd1db139730710cb868d240df7ee))
+
 ## [0.2.20](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.19...v0.2.20) (2026-12-11)
 
 
