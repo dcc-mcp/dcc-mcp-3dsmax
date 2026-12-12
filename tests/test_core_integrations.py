@@ -142,6 +142,114 @@ def test_readiness_dcc_pending_until_pump_runs():
     assert "main_thread_executor" in report
 
 
+@pytest.mark.parametrize("accepted", [True, False])
+def test_unsuccessful_pump_never_marks_dcc_ready(accepted):
+    class FailedDispatcher:
+        def submit_async_callable(self, *, on_complete, **kwargs):
+            if accepted:
+                on_complete({"success": False, "status": "interrupted"})
+            return {"success": accepted}
+
+    binder = readymod.ReadinessBinder()
+    assert binder.bind(_FakeReadyServer(FailedDispatcher())) is accepted
+    assert binder.report()["dcc"] is False
+
+
+def _rebind_server(dispatcher):
+    """Build a server whose dispatcher can be swapped via attach_dispatcher."""
+    from dcc_mcp_3dsmax.server import MaxMcpServer, MaxServerOptions
+
+    server = MaxMcpServer(
+        options=MaxServerOptions(
+            port=0,
+            dispatcher=None,
+            enable_gateway_failover=False,
+            job_storage_path="",
+        )
+    )
+    server.readiness.mark_host_execution_bridge_ready()
+    server.attach_dispatcher(dispatcher)
+    return server
+
+
+def test_rebind_clears_readiness_when_new_probe_rejected():
+    """A rejected new probe must leave the rebound host unready (503).
+
+    First bind is ready on an inline dispatcher; the replacement dispatcher
+    refuses the probe (``success=False``).  The stale dcc bit from the first
+    bind must not keep reporting the host as ready.
+    """
+    server = _rebind_server(_FakeAsyncDispatcher(run_complete=True))
+    assert server.readiness_report()["dcc"] is True  # first bind earned ready
+
+    def rejecting_scheduler(dispatcher, on_done):
+        return False  # submission refused
+
+    server.readiness.probe_scheduler = rejecting_scheduler
+    server.attach_dispatcher(_FakeAsyncDispatcher(run_complete=False))
+    report = server.readiness_report()
+    assert report["dcc"] is False
+    assert report["main_thread_executor"] is False
+    assert server.readiness.is_ready() is False
+    server.stop()
+
+
+def test_rebind_clears_readiness_when_new_probe_interrupted():
+    """An interrupted new probe (accepted then failed callback) stays unready."""
+    server = _rebind_server(_FakeAsyncDispatcher(run_complete=True))
+    assert server.readiness_report()["dcc"] is True
+
+    # The real default scheduler only calls on_done when the completion
+    # payload carries success=True.  An interruption reports success=False,
+    # so the dcc bit earned by the previous bind must stay cleared.
+    class InterruptingDispatcher:
+        def submit_async_callable(self, *, request_id, task, on_complete, **kwargs):
+            on_complete({"success": False, "status": "interrupted"})
+            return {"success": True}
+
+    server.attach_dispatcher(InterruptingDispatcher())
+    report = server.readiness_report()
+    assert report["dcc"] is False
+    assert report["main_thread_executor"] is False
+    assert server.readiness.is_ready() is False
+    server.stop()
+
+
+def test_rebind_ignores_stale_pump_callback_from_old_dispatcher():
+    """A late success callback from the old dispatcher must not mark rebind ready."""
+    # Old dispatcher captures its on_complete callback and defers it.
+    captured = {}
+
+    class DeferredDispatcher:
+        def submit_async_callable(self, *, request_id, task, on_complete, **kwargs):
+            captured["on_complete"] = on_complete
+            return {"success": True}
+
+    binder = readymod.ReadinessBinder()
+    first = _FakeReadyServer(DeferredDispatcher())
+    assert binder.bind(first) is True
+    assert binder.report()["dcc"] is False  # old pump never drained
+
+    # Rebind to a dispatcher that refuses the new probe.
+    def rejecting_scheduler(dispatcher, on_done):
+        return False
+
+    binder.probe_scheduler = rejecting_scheduler
+    second = _FakeReadyServer(_FakeAsyncDispatcher(run_complete=False))
+    assert binder.bind(second) is False
+
+    # Old queue drains now and delivers a late success — must be ignored.
+    captured["on_complete"]({"success": True})
+    report = binder.report()
+    assert report["dcc"] is False
+    assert report["main_thread_executor"] is False
+
+    # A successful pump on the current bind still works.
+    binder.probe_scheduler = readymod._default_probe_scheduler
+    assert binder.bind(_FakeReadyServer(_FakeAsyncDispatcher(run_complete=True))) is True
+    assert binder.report()["dcc"] is True
+
+
 def test_resolve_readiness_timeout_secs(monkeypatch):
     monkeypatch.delenv(readymod.ENV_READINESS_TIMEOUT_SECS, raising=False)
     assert readymod.resolve_readiness_timeout_secs(None) is None
@@ -215,6 +323,33 @@ def test_wait_until_ready_uses_bound_dynamic_port(monkeypatch):
 
     assert readymod.wait_until_ready(server, timeout=1) is True
     assert requested_urls == ["http://127.0.0.1:54321/v1/readyz"]
+
+
+@pytest.mark.parametrize("code", [404, 503, 401, None])
+def test_health_fallback_only_for_missing_ready_route(monkeypatch, code):
+    import io
+    import urllib.error
+    from unittest.mock import MagicMock
+
+    requested = []
+
+    def urlopen(url, **kwargs):
+        requested.append(url)
+        if url.endswith("/v1/readyz"):
+            if code is None:
+                raise TimeoutError()
+            raise urllib.error.HTTPError(url, code, "unavailable", {}, io.BytesIO())
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        return response
+
+    clock = MagicMock(return_value=0.0)
+    monkeypatch.setattr("time.monotonic", clock)
+    monkeypatch.setattr("time.sleep", lambda seconds: setattr(clock, "return_value", clock.return_value + seconds))
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    server = type("Server", (), {"mcp_url": "http://127.0.0.1:54321/mcp"})()
+    assert readymod.wait_until_ready(server, timeout=1) is (code == 404)
+    assert any(url.endswith("/health") for url in requested) is (code == 404)
 
 
 def test_max_mcp_server_readiness_report_contract_with_ui_dispatcher():

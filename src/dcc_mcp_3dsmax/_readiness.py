@@ -73,17 +73,18 @@ def _default_probe_scheduler(dispatcher: Any, on_done: Callable[[], None]) -> bo
         on_done()
         return True
 
-    def _on_complete(_result: Any) -> None:
-        on_done()
+    def _on_complete(result: dict) -> None:
+        if result.get("success") is True:
+            on_done()
 
-    submit_async(
+    submission = submit_async(
         request_id=READINESS_PROBE_REQUEST_ID,
         task=lambda: None,
         affinity="main",
         timeout_ms=5_000,
         on_complete=_on_complete,
     )
-    return True
+    return submission.get("success") is True
 
 
 class ReadinessBinder:
@@ -102,6 +103,9 @@ class ReadinessBinder:
         self.bound_dispatcher: Any = None
         self.dcc_scheduled: bool = False
         self.published_to_server: bool = False
+        # Each bind owns a generation.  Pump callbacks captured by an older
+        # bind are stale and must not flip readiness for the current one.
+        self._generation: int = 0
 
     def report(self) -> dict:
         """Return the current multi-state readiness snapshot (core 0.17.56+)."""
@@ -112,9 +116,25 @@ class ReadinessBinder:
         return self.probe.is_ready()
 
     def bind(self, server: Any) -> bool:
-        """Wire the probe into *server*."""
+        """Wire the probe into *server*.
+
+        Re-binding (e.g. ``attach_dispatcher`` replacing the host dispatcher)
+        invalidates anything earned by the previous binding: the dcc and
+        main-thread-executor bits are cleared and pump callbacks captured by an
+        older bind become stale.  Only a successful probe on the current bind
+        may mark the host ready again.
+        """
         if self.bound_server is server:
             return self.dcc_scheduled
+
+        # Bump the generation first so callbacks still in flight from the old
+        # dispatcher are ignored even if they fire during this rebind.
+        self._generation += 1
+        generation = self._generation
+        self.dcc_scheduled = False
+        self.mark_dcc_ready(False)
+        self.mark_main_thread_executor_ready(False)
+
         self.bound_server = server
 
         server._server.set_readiness_probe(self.probe)
@@ -137,6 +157,10 @@ class ReadinessBinder:
         # main_thread_executor; without this dual-flip the instance
         # diagnoses as host execution not_ready.
         def _on_first_pump() -> None:
+            # Ignore a pump completion captured by a previous bind; only the
+            # current dispatcher's successful probe may flip readiness green.
+            if generation != self._generation:
+                return
             self.mark_dcc_ready()
             self.mark_main_thread_executor_ready()
 
@@ -185,7 +209,7 @@ def install_readiness(
 
 
 def wait_until_ready(server: Any, timeout: int = 30) -> bool:
-    """Block until ``/v1/readyz`` returns 200 (or ``/health`` as fallback)."""
+    """Wait for readiness. Only legacy servers without the route may use health."""
     import time
     import urllib.error
     import urllib.parse
@@ -207,18 +231,26 @@ def wait_until_ready(server: Any, timeout: int = 30) -> bool:
         f"http://127.0.0.1:{port}/v1/readyz",
         f"http://127.0.0.1:{port}/health",
     )
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
 
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         for url in urls:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                with urllib.request.urlopen(url, timeout=2) as resp:
+                with urllib.request.urlopen(url, timeout=min(2, remaining)) as resp:
                     if resp.status == 200:
                         logger.info("3ds Max MCP server ready on port %s (%s)", port, url)
                         return True
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if exc.code == 404:
+                    continue
             except (urllib.error.URLError, TimeoutError, OSError):
                 pass
-        time.sleep(0.5)
+            break
+        time.sleep(max(0, min(0.5, deadline - time.monotonic())))
 
     logger.warning("3ds Max MCP server not ready after %ss", timeout)
     return False
