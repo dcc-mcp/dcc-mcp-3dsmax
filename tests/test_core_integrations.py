@@ -232,6 +232,7 @@ def test_wait_until_ready_uses_bound_dynamic_port(monkeypatch):
 
 @pytest.mark.parametrize("code", [404, 503, 401, None])
 def test_health_fallback_only_for_missing_ready_route(monkeypatch, code):
+    import io
     import urllib.error
     from unittest.mock import MagicMock
 
@@ -242,7 +243,7 @@ def test_health_fallback_only_for_missing_ready_route(monkeypatch, code):
         if url.endswith("/v1/readyz"):
             if code is None:
                 raise TimeoutError()
-            raise urllib.error.HTTPError(url, code, "unavailable", {}, None)
+            raise urllib.error.HTTPError(url, code, "unavailable", {}, io.BytesIO())
         response = MagicMock()
         response.__enter__.return_value.status = 200
         return response
