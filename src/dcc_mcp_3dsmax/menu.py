@@ -371,25 +371,32 @@ def _remove_menu_script_legacy() -> str:
 (
 local userMacrosDir = getDir #userMacros
 
--- Idempotent: silently skip when menu / macros / context are already absent.
-try (
-    local dccMenu = menuMan.findMenu "DCC MCP"
-    if dccMenu != undefined do
-    (
-        local mainMenuBar = menuMan.getMainMenuBar()
-        for i = mainMenuBar.numItems() to 1 by -1 do
+-- A registered name or a toolbar caption alone can belong to a user menu.
+local menuNames = #("DCC MCP", "DCC Buddy")
+for menuName in menuNames do
+(
+    try (
+        local dccMenu = menuMan.findMenu menuName
+        if dccMenu != undefined do
         (
-            local item = mainMenuBar.getItem i
-            if item.getSubMenu() == dccMenu do
+            local labels = for j = 1 to dccMenu.numItems() collect (try ((dccMenu.getItem j).getTitle()) catch (undefined))
+            local hasAbout = (findItem labels "About DCC MCP" > 0 or findItem labels "About DCC Buddy" > 0)
+            local hasCommand = (findItem labels "Copy Instance ID" > 0 or findItem labels "Open Gateway Admin" > 0)
+            if hasAbout and hasCommand do
             (
-                mainMenuBar.removeItemByPosition i
+                local mainMenuBar = menuMan.getMainMenuBar()
+                for i = mainMenuBar.numItems() to 1 by -1 do
+                (
+                    local item = mainMenuBar.getItem i
+                    if item.getSubMenu() == dccMenu do mainMenuBar.removeItemByPosition i
+                )
+                menuMan.unRegisterMenu dccMenu
             )
         )
-        menuMan.unRegisterMenu dccMenu
-    )
-) catch()
-
+    ) catch()
+)
 try (menuMan.unRegisterMenuContext 0x3D5A9765) catch()
+try (menuMan.updateMenuBar()) catch()
 
 try (macros.delete "DccMcp3dsmax_CopyInstanceId") catch()
 try (macros.delete "DccMcp3dsmax_AboutDccMcp") catch()
@@ -399,14 +406,12 @@ try (macros.delete "DccMcp3dsmax_OpenAdmin") catch()
 try (macros.delete "DccMcp3dsmax_PrintStatus") catch()
 
 -- Remove persisted macroScript .mcr files so macros don't survive a restart.
-try (deleteFile (userMacrosDir + "\DCC MCP-DccMcp3dsmax_CopyInstanceId.mcr")) catch()
-try (deleteFile (userMacrosDir + "\DCC MCP-DccMcp3dsmax_AboutDccMcp.mcr")) catch()
+try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_CopyInstanceId.mcr")) catch()
+try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_AboutDccMcp.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_StartSidecar.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_StopSidecar.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_OpenAdmin.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_PrintStatus.mcr")) catch()
-
-try (menuMan.updateMenuBar()) catch()
 
 try (
     callbacks.removeScripts id:#dcc_mcp_3dsmax_shutdown
@@ -440,8 +445,8 @@ try (macros.delete "DccMcp3dsmax_StopSidecar") catch()
 try (macros.delete "DccMcp3dsmax_OpenAdmin") catch()
 try (macros.delete "DccMcp3dsmax_PrintStatus") catch()
 
-try (deleteFile (userMacrosDir + "\DCC MCP-DccMcp3dsmax_CopyInstanceId.mcr")) catch()
-try (deleteFile (userMacrosDir + "\DCC MCP-DccMcp3dsmax_AboutDccMcp.mcr")) catch()
+try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_CopyInstanceId.mcr")) catch()
+try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_AboutDccMcp.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_StartSidecar.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_StopSidecar.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_OpenAdmin.mcr")) catch()

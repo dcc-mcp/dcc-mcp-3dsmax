@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import sys
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -356,16 +357,15 @@ def test_generated_current_activation_rebinds_parent_after_atomic_replace(tmp_pa
     assert not (paths["install_dir"] / "current.txt").exists()
 
 
-def test_generated_startup_cleanup_rejects_replacement_tree(tmp_path, monkeypatch):
-    """Execute startup cleanup with a helper seam that swaps in a symlink."""
-    template = (TEMPLATES_DIR / "dcc_mcp_3dsmax_startup.ms").read_text(encoding="utf-8")
-    startup_source = _embedded_python(template)
+def _startup_uninstall_fixture(tmp_path):
+    _load_assembler().write_startup_template(tmp_path)
     paths = {
         "root": tmp_path / "install",
         "uninstall_marker": tmp_path / "pending",
         "legacy_uninstall_marker": tmp_path / "install" / "pending",
-        "startup_script": tmp_path / "startup.ms",
+        "startup_script": tmp_path / "startup" / "dcc_mcp_3dsmax_startup.ms",
     }
+    startup_source = _embedded_python(paths["startup_script"].read_text(encoding="utf-8"))
     for name, value in paths.items():
         startup_source = re.sub(
             rf"^{name} = Path\(r'''.*?\n",
@@ -373,6 +373,55 @@ def test_generated_startup_cleanup_rejects_replacement_tree(tmp_path, monkeypatc
             startup_source,
             flags=re.MULTILINE,
         )
+    return startup_source, paths
+
+
+@pytest.mark.parametrize("adapter_available", [True, False])
+def test_deferred_uninstall_releases_registered_menus_after_payload_removal(tmp_path, monkeypatch, adapter_available):
+    from dcc_mcp_3dsmax import menu
+
+    source, paths = _startup_uninstall_fixture(tmp_path)
+    (paths["root"] / ("python37" if sys.version_info < (3, 8) else "python")).mkdir(parents=True)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    (paths["root"] / "obsolete.txt").write_text("test", encoding="utf-8")
+    paths["uninstall_marker"].touch()
+    runtime = mock.Mock()
+    monkeypatch.setitem(sys.modules, "pymxs", mock.Mock(runtime=runtime))
+    monkeypatch.setattr(menu, "_uses_new_menu_system", lambda: False)
+    if not adapter_available:
+        monkeypatch.setitem(sys.modules, "dcc_mcp_3dsmax", None)
+
+    exec(compile(source, "generated-startup", "exec"), {})
+    assert not any(path.exists() for path in paths.values())
+    runtime.execute.assert_called_once()
+    script = runtime.execute.call_args[0][0]
+    # The fallback runs after the package has gone. It must carry the same
+    # ownership checks and detachment order as the live adapter.
+    legacy = menu._remove_menu_script_legacy()
+    cleanup = legacy[legacy.index("local menuNames") : legacy.index("try (macros.delete")].strip()
+    assert cleanup in script
+    assert 'local menuNames = #("DCC MCP", "DCC Buddy")' in cleanup
+    assert "menuMan.findMenu menuName" in cleanup
+    assert "for menuName in menuNames do" in cleanup
+    assert "if hasAbout and hasCommand do" in cleanup
+    assert "if item.getSubMenu() == dccMenu do mainMenuBar.removeItemByPosition i" in cleanup
+    assert "item.getTitle()" not in cleanup
+    assert "matchPattern" not in cleanup
+    assert cleanup.index("removeItemByPosition") < cleanup.index("unRegisterMenu dccMenu")
+    assert "menuMan.unRegisterMenuContext 0x3D5A9765" in cleanup
+    assert "menuMan.updateMenuBar()" in script
+    assert "if menuMan.findMenu" not in script
+    if not adapter_available:
+        assert "if (maxVersion())[1] >= 27000 then" in script
+        assert script.index("callbacks.removeScripts id:#dcc_mcp_3dsmax_menu") < script.index("LoadConfiguration")
+    for macro in re.findall(r'macros.delete "([^"]+)"', legacy):
+        assert f'macros.delete "{macro}"' in script
+        assert f"DCC MCP-{macro}.mcr" in script
+
+
+def test_generated_startup_cleanup_rejects_replacement_tree(tmp_path, monkeypatch):
+    """Execute startup cleanup with a helper seam that swaps in a symlink."""
+    startup_source, paths = _startup_uninstall_fixture(tmp_path)
     prefix = startup_source.split("if _uninstall_pending():", 1)[0]
     namespace = {}
     compile(prefix, "generated-startup-runtime", "exec")

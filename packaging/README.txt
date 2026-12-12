@@ -16,7 +16,7 @@ Installation
 3. The installer writes the startup script, activates the new version, removes
    obsolete payload directories where possible, and starts the runtime.
 4. Future 3ds Max launches start the runtime automatically. Use the
-   DCC MCP menu only when you need to stop or manually restart it.
+   DCC Buddy menu only when you need to stop or manually restart it.
 
 The installer copies each payload into an isolated version directory:
   <user scripts>/dcc_mcp_3dsmax/versions/<version-id>
@@ -25,7 +25,7 @@ The active version is recorded in:
   <user scripts>/dcc_mcp_3dsmax/current.txt
 
 It also writes a startup MaxScript that adds the installed Python package
-directory to sys.path on launch, installs the DCC MCP menu, cleans obsolete
+directory to sys.path on launch, installs the DCC Buddy menu, cleans obsolete
 payload directories, and starts the runtime from the active payload.
 
 Normal MZP installs do not need DCC_MCP_3DSMAX_PORT or DCC_MCP_GATEWAY_PORT;
@@ -66,7 +66,7 @@ Open the MAXScript Listener and run:
 
 To start the server:
 
-  DCC MCP > Start Server
+  DCC Buddy > Start Server
 
 Uninstall
 ---------
