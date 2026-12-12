@@ -84,12 +84,12 @@ the user's scripts directory.
 
 ## 3ds Max Menu
 
-Startup installs a `DCC MCP` menu in the main menu bar with:
+Startup installs a `DCC Buddy` menu in the main menu bar with:
 
 - `Copy Instance ID`
 - `Open Gateway Admin`
 - `Server Info`
-- `About DCC MCP`
+- `About DCC Buddy`
 
 Runtime startup is automatic; the menu contains no manual start or stop commands.
 

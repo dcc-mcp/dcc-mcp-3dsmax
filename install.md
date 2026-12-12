@@ -1,7 +1,12 @@
 # Install dcc-mcp-3dsmax
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-buddy-3dsmax-icon-dark.svg">
+  <img align="right" src="docs/assets/dcc-buddy-3dsmax-icon.svg" width="32" height="32" alt="">
+</picture>
+
 This is the authoritative install runbook for the 3ds Max adapter. The
-agent-first CLI emits the shared DCC-MCP Install SOP v1 report and owns only
+agent-first CLI emits the shared DCC Buddy Install SOP v1 report and owns only
 the adapter package, startup hook, and receipt. It does not change the shared
 Core catalog.
 

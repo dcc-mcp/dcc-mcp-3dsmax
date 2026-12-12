@@ -1,21 +1,24 @@
-# dcc-mcp-3dsmax
+# DCC Buddy for 3ds Max
 
 <p align="center">
-  <img src="docs/assets/dcc-mcp-3dsmax.svg" alt="DCC-MCP · 3DSMAX" width="600">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-buddy-3dsmax-dark.svg">
+    <img src="docs/assets/dcc-mcp-3dsmax.svg" alt="DCC Buddy for 3ds Max" width="600">
+  </picture>
 </p>
 
 3ds Max plugin for the DCC Model Context Protocol (MCP) ecosystem.
 
 <!-- dcc-mcp-coverage-pointer:start -->
 <!-- Generated from dcc-mcp-catalog.yml by scripts/generate_adapter_pointer.py in dcc-mcp/dcc-mcp-core. Do not edit by hand. -->
-## Part of the DCC-MCP host matrix
+## Part of the DCC Buddy host matrix
 
-**dcc-mcp-3dsmax** — Core 3ds Max adapter for DCC-MCP — 3ds Max plugin with host-side
+**dcc-mcp-3dsmax** — Core 3ds Max adapter for DCC Buddy — 3ds Max plugin with host-side
 bridge and sidecar support.
 
-It is one of **49 host adapters** in the DCC-MCP catalog. Every adapter speaks the same
-MCP protocol and builds on the same core runtime contract; each one exposes the tools
-its own host needs on top of that.
+It is one of **49 host adapters** in the DCC Buddy catalog. Every adapter speaks the
+same MCP protocol and builds on the same core runtime contract; each one exposes the
+tools its own host needs on top of that.
 
 - [All host adapters and install metadata](https://dcc-mcp.github.io/ecosystem)
 - [Host matrix on the core README](https://github.com/dcc-mcp/dcc-mcp-core#readme)
@@ -326,7 +329,7 @@ random-port `/dispatch` bridge remains available for local diagnostics. The
 See `docs/SIDECAR.md` and the bundled skill index in
 `docs/BUNDLED_SKILLS.md`.
 
-The bootstrap also installs a `DCC MCP` menu with Copy Instance ID,
+The bootstrap also installs a `DCC Buddy` menu with Copy Instance ID,
 Open Gateway Admin, Server Info, and About commands. Runtime startup is automatic.
 3ds Max shutdown triggers cleanup via `#preSystemShutdown`, so the runtime and local bridges are
 cleaned up when the host exits.

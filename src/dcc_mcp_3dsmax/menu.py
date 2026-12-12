@@ -5,7 +5,8 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
-MENU_TITLE = "DCC MCP"
+MENU_TITLE = "DCC Buddy"
+# Max stores this category in shortcuts, macro filenames and action IDs.
 MACRO_CATEGORY = "DCC MCP"
 SHUTDOWN_CALLBACK_ID = "dcc_mcp_3dsmax_shutdown"
 MENU_CALLBACK_ID = "dcc_mcp_3dsmax_menu"
@@ -155,7 +156,7 @@ def print_status() -> None:
 
 
 def install_menu() -> bool:
-    """Install the DCC MCP menu into the 3ds Max main menu bar."""
+    """Install the DCC Buddy menu into the 3ds Max main menu bar."""
     rt = _runtime()
     if rt is None:
         return False
@@ -234,7 +235,7 @@ tooltip:"Copy dcc-mcp instance UUID to clipboard"
 macroScript DccMcp3dsmax_OpenAdmin
 category:"DCC MCP"
 buttonText:"Open Gateway Admin"
-tooltip:"Open the DCC MCP gateway admin panel"
+tooltip:"Open the DCC Buddy gateway admin panel"
 (
     on execute do shellLaunch "http://127.0.0.1:9765/admin?panel=instances" ""
 )
@@ -249,7 +250,7 @@ tooltip:"Print dcc-mcp-3dsmax sidecar and bridge status"
 
 macroScript DccMcp3dsmax_AboutDccMcp
 category:"DCC MCP"
-buttonText:"About DCC MCP"
+buttonText:"About DCC Buddy"
 tooltip:"Show dcc-mcp-3dsmax version and instance information"
 (
     on execute do python.Execute "import dcc_mcp_3dsmax; dcc_mcp_3dsmax.about_dcc_mcp()"
@@ -266,7 +267,7 @@ if menuMan.findMenu "DCC MCP" == undefined do
     dccMenu.addItem (menuMan.createActionItem "DccMcp3dsmax_PrintStatus" "DCC MCP") -1
     dccMenu.addItem (menuMan.createSeparatorItem()) -1
     dccMenu.addItem (menuMan.createActionItem "DccMcp3dsmax_AboutDccMcp" "DCC MCP") -1
-    local dccMenuItem = menuMan.createSubMenuItem "DCC MCP" dccMenu
+    local dccMenuItem = menuMan.createSubMenuItem "DCC Buddy" dccMenu
     local insertIndex = mainMenuBar.numItems() - 1
     mainMenuBar.addItem dccMenuItem insertIndex
     menuMan.updateMenuBar()
@@ -288,7 +289,7 @@ tooltip:"Copy dcc-mcp instance UUID to clipboard"
 macroScript DccMcp3dsmax_OpenAdmin
 category:"DCC MCP"
 buttonText:"Open Gateway Admin"
-tooltip:"Open the DCC MCP gateway admin panel"
+tooltip:"Open the DCC Buddy gateway admin panel"
 (
     on execute do shellLaunch "http://127.0.0.1:9765/admin?panel=instances" ""
 )
@@ -303,7 +304,7 @@ tooltip:"Print dcc-mcp-3dsmax sidecar and bridge status"
 
 macroScript DccMcp3dsmax_AboutDccMcp
 category:"DCC MCP"
-buttonText:"About DCC MCP"
+buttonText:"About DCC Buddy"
 tooltip:"Show dcc-mcp-3dsmax version and instance information"
 (
     on execute do python.Execute "import dcc_mcp_3dsmax; dcc_mcp_3dsmax.about_dcc_mcp()"
@@ -320,16 +321,16 @@ function dccMcp3dsmaxRegisterMenus =
     if mainMenuBar == undefined do return false
 
     local alreadyInstalled = false
-    for existing in menuMgr.topLevelMenus where existing.title == "DCC MCP" do alreadyInstalled = true
+    for existing in menuMgr.topLevelMenus where (existing.title == "DCC Buddy" or existing.title == "DCC MCP") do alreadyInstalled = true
     if alreadyInstalled do return true
 
-    local dccSubMenu = mainMenuBar.CreateSubMenu "3D5A9765-0000-0000-0000-000000000001" "DCC MCP"
+    local dccSubMenu = mainMenuBar.CreateSubMenu "3D5A9765-0000-0000-0000-000000000001" "DCC Buddy"
     dccSubMenu.CreateAction "3D5A9765-0000-0000-0000-000000000002" 647394 "DccMcp3dsmax_CopyInstanceId`DCC MCP" title:"Copy Instance ID"
     dccSubMenu.CreateSeparator "3D5A9765-0000-0000-0000-000000000003"
     dccSubMenu.CreateAction "3D5A9765-0000-0000-0000-000000000007" 647394 "DccMcp3dsmax_OpenAdmin`DCC MCP" title:"Open Gateway Admin"
     dccSubMenu.CreateAction "3D5A9765-0000-0000-0000-000000000008" 647394 "DccMcp3dsmax_PrintStatus`DCC MCP" title:"Server Info"
     dccSubMenu.CreateSeparator "3D5A9765-0000-0000-0000-000000000009"
-    dccSubMenu.CreateAction "3D5A9765-0000-0000-0000-00000000000A" 647394 "DccMcp3dsmax_AboutDccMcp`DCC MCP" title:"About DCC MCP"
+    dccSubMenu.CreateAction "3D5A9765-0000-0000-0000-00000000000A" 647394 "DccMcp3dsmax_AboutDccMcp`DCC MCP" title:"About DCC Buddy"
     return true
 )
 
@@ -352,7 +353,7 @@ print "dcc-mcp-3dsmax menu installed"
 
 
 def remove_menu() -> bool:
-    """Remove the DCC MCP menu from 3ds Max main menu bar. Idempotent — safe to
+    """Remove the DCC Buddy menu from 3ds Max main menu bar. Idempotent — safe to
     call even when the menu, macros, or context do not exist."""
     rt = _runtime()
     if rt is None:
@@ -370,25 +371,32 @@ def _remove_menu_script_legacy() -> str:
 (
 local userMacrosDir = getDir #userMacros
 
--- Idempotent: silently skip when menu / macros / context are already absent.
-try (
-    local dccMenu = menuMan.findMenu "DCC MCP"
-    if dccMenu != undefined do
-    (
-        local mainMenuBar = menuMan.getMainMenuBar()
-        for i = mainMenuBar.numItems() to 1 by -1 do
+-- A registered name or a toolbar caption alone can belong to a user menu.
+local menuNames = #("DCC MCP", "DCC Buddy")
+for menuName in menuNames do
+(
+    try (
+        local dccMenu = menuMan.findMenu menuName
+        if dccMenu != undefined do
         (
-            local item = mainMenuBar.getItem i
-            if item.getSubMenu() == dccMenu do
+            local labels = for j = 1 to dccMenu.numItems() collect (try ((dccMenu.getItem j).getTitle()) catch (undefined))
+            local hasAbout = (findItem labels "About DCC MCP" > 0 or findItem labels "About DCC Buddy" > 0)
+            local hasCommand = (findItem labels "Copy Instance ID" > 0 or findItem labels "Open Gateway Admin" > 0)
+            if hasAbout and hasCommand do
             (
-                mainMenuBar.removeItemByPosition i
+                local mainMenuBar = menuMan.getMainMenuBar()
+                for i = mainMenuBar.numItems() to 1 by -1 do
+                (
+                    local item = mainMenuBar.getItem i
+                    if item.getSubMenu() == dccMenu do mainMenuBar.removeItemByPosition i
+                )
+                menuMan.unRegisterMenu dccMenu
             )
         )
-        menuMan.unRegisterMenu dccMenu
-    )
-) catch()
-
+    ) catch()
+)
 try (menuMan.unRegisterMenuContext 0x3D5A9765) catch()
+try (menuMan.updateMenuBar()) catch()
 
 try (macros.delete "DccMcp3dsmax_CopyInstanceId") catch()
 try (macros.delete "DccMcp3dsmax_AboutDccMcp") catch()
@@ -398,14 +406,12 @@ try (macros.delete "DccMcp3dsmax_OpenAdmin") catch()
 try (macros.delete "DccMcp3dsmax_PrintStatus") catch()
 
 -- Remove persisted macroScript .mcr files so macros don't survive a restart.
-try (deleteFile (userMacrosDir + "\DCC MCP-DccMcp3dsmax_CopyInstanceId.mcr")) catch()
-try (deleteFile (userMacrosDir + "\DCC MCP-DccMcp3dsmax_AboutDccMcp.mcr")) catch()
+try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_CopyInstanceId.mcr")) catch()
+try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_AboutDccMcp.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_StartSidecar.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_StopSidecar.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_OpenAdmin.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_PrintStatus.mcr")) catch()
-
-try (menuMan.updateMenuBar()) catch()
 
 try (
     callbacks.removeScripts id:#dcc_mcp_3dsmax_shutdown
@@ -439,8 +445,8 @@ try (macros.delete "DccMcp3dsmax_StopSidecar") catch()
 try (macros.delete "DccMcp3dsmax_OpenAdmin") catch()
 try (macros.delete "DccMcp3dsmax_PrintStatus") catch()
 
-try (deleteFile (userMacrosDir + "\DCC MCP-DccMcp3dsmax_CopyInstanceId.mcr")) catch()
-try (deleteFile (userMacrosDir + "\DCC MCP-DccMcp3dsmax_AboutDccMcp.mcr")) catch()
+try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_CopyInstanceId.mcr")) catch()
+try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_AboutDccMcp.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_StartSidecar.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_StopSidecar.mcr")) catch()
 try (deleteFile (userMacrosDir + "\\DCC MCP-DccMcp3dsmax_OpenAdmin.mcr")) catch()

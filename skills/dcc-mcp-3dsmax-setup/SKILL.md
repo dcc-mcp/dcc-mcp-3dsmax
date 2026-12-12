@@ -127,7 +127,7 @@ When editing an existing MCP config, preserve unrelated servers. Merge only the
 ## User Hand-Off: Start the Runtime in 3ds Max
 
 After setup, tell the user to open or restart 3ds Max. The installed startup
-hook should start the runtime automatically, install the `DCC MCP` menu, and
+hook should start the runtime automatically, install the `DCC Buddy` menu, and
 register the instance with the shared gateway.
 
 If startup-dir detection failed or `--no-startup-hook` was used, tell the user
@@ -137,7 +137,7 @@ to run the generated startup script once from the MAXScript Listener:
 python.ExecuteFile @"C:\path\to\dcc-mcp-3dsmax\.dcc-mcp\agent-setup\dcc_mcp_3dsmax_startup.ms"
 ```
 
-Once the runtime has started once, the installed `DCC MCP` menu offers a
+Once the runtime has started once, the installed `DCC Buddy` menu offers a
 `Start Server` command. Both call `dcc_mcp_3dsmax.main()` and register the
 instance with the gateway at `http://127.0.0.1:9765/mcp`.
 
