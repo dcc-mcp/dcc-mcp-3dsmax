@@ -1,0 +1,5 @@
+# Keep the reviewed adapter SVG bytes stable across checkouts.
+/docs/assets/dcc-mcp-3dsmax.svg text eol=lf
+/docs/assets/dcc-buddy-3dsmax-dark.svg text eol=lf
+/docs/assets/dcc-buddy-3dsmax-icon.svg text eol=lf
+/docs/assets/dcc-buddy-3dsmax-icon-dark.svg text eol=lf

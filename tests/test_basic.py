@@ -1069,6 +1069,9 @@ class TestMenuIntegration:
 
         script = _menu_script_legacy()
         assert 'menuMan.findMenu "DCC MCP"' in script
+        assert 'menuMan.createSubMenuItem "DCC Buddy" dccMenu' in script
+        assert 'category:"DCC MCP"' in script
+        assert 'buttonText:"About DCC Buddy"' in script
         assert "StartSidecar" not in script
         assert "StopSidecar" not in script
         assert "DccMcp3dsmax_CopyInstanceId" in script

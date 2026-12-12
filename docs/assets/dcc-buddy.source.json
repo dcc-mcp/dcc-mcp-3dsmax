@@ -1,0 +1,31 @@
+{
+  "product": "DCC Buddy",
+  "host": "3dsmax",
+  "source": "dcc-mcp/artwork",
+  "revision": "93d5f7b55ddb6877c1e3857d3e64252e6b17d667",
+  "version": "0.2.0-rc.1",
+  "manifest": "studio/adapters/manifest.json",
+  "manifestSha256": "29e3a18cd433cdf2c53e8a2fc39cbd134d61b2cbda1989c59490e35a804f4e74",
+  "assets": [
+    {
+      "path": "docs/assets/dcc-mcp-3dsmax.svg",
+      "source": "studio/adapters/3dsmax/lockup-light.svg",
+      "sha256": "445d160f2f3aa77b8094a6364169822b0d2e6958a2be6f7a205d5bd32b5f549b"
+    },
+    {
+      "path": "docs/assets/dcc-buddy-3dsmax-dark.svg",
+      "source": "studio/adapters/3dsmax/lockup-dark.svg",
+      "sha256": "2f6cc950c896024ab9f637173e9aa79dff30aa6588332b2995dce54f314d6a0b"
+    },
+    {
+      "path": "docs/assets/dcc-buddy-3dsmax-icon.svg",
+      "source": "studio/adapters/3dsmax/icon-light.svg",
+      "sha256": "e0b43c7790e2468169e04b6b2e6e232c933412cd60d2eac2f90640c606cc0be4"
+    },
+    {
+      "path": "docs/assets/dcc-buddy-3dsmax-icon-dark.svg",
+      "source": "studio/adapters/3dsmax/icon-dark.svg",
+      "sha256": "315b927224d206c6fe4d58857fb761448f325415c1c09b168d163875c509ee0c"
+    }
+  ]
+}
