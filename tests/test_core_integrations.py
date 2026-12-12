@@ -142,6 +142,19 @@ def test_readiness_dcc_pending_until_pump_runs():
     assert "main_thread_executor" in report
 
 
+@pytest.mark.parametrize("accepted", [True, False])
+def test_unsuccessful_pump_never_marks_dcc_ready(accepted):
+    class FailedDispatcher:
+        def submit_async_callable(self, *, on_complete, **kwargs):
+            if accepted:
+                on_complete({"success": False, "status": "interrupted"})
+            return {"success": accepted}
+
+    binder = readymod.ReadinessBinder()
+    assert binder.bind(_FakeReadyServer(FailedDispatcher())) is accepted
+    assert binder.report()["dcc"] is False
+
+
 def test_resolve_readiness_timeout_secs(monkeypatch):
     monkeypatch.delenv(readymod.ENV_READINESS_TIMEOUT_SECS, raising=False)
     assert readymod.resolve_readiness_timeout_secs(None) is None
@@ -215,6 +228,32 @@ def test_wait_until_ready_uses_bound_dynamic_port(monkeypatch):
 
     assert readymod.wait_until_ready(server, timeout=1) is True
     assert requested_urls == ["http://127.0.0.1:54321/v1/readyz"]
+
+
+@pytest.mark.parametrize("code", [404, 503, 401, None])
+def test_health_fallback_only_for_missing_ready_route(monkeypatch, code):
+    import urllib.error
+    from unittest.mock import MagicMock
+
+    requested = []
+
+    def urlopen(url, **kwargs):
+        requested.append(url)
+        if url.endswith("/v1/readyz"):
+            if code is None:
+                raise TimeoutError()
+            raise urllib.error.HTTPError(url, code, "unavailable", {}, None)
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        return response
+
+    clock = MagicMock(return_value=0.0)
+    monkeypatch.setattr("time.monotonic", clock)
+    monkeypatch.setattr("time.sleep", lambda seconds: setattr(clock, "return_value", clock.return_value + seconds))
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    server = type("Server", (), {"mcp_url": "http://127.0.0.1:54321/mcp"})()
+    assert readymod.wait_until_ready(server, timeout=1) is (code == 404)
+    assert any(url.endswith("/health") for url in requested) is (code == 404)
 
 
 def test_max_mcp_server_readiness_report_contract_with_ui_dispatcher():

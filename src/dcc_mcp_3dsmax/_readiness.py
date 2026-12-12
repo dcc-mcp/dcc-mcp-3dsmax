@@ -73,17 +73,18 @@ def _default_probe_scheduler(dispatcher: Any, on_done: Callable[[], None]) -> bo
         on_done()
         return True
 
-    def _on_complete(_result: Any) -> None:
-        on_done()
+    def _on_complete(result: dict) -> None:
+        if result.get("success") is True:
+            on_done()
 
-    submit_async(
+    submission = submit_async(
         request_id=READINESS_PROBE_REQUEST_ID,
         task=lambda: None,
         affinity="main",
         timeout_ms=5_000,
         on_complete=_on_complete,
     )
-    return True
+    return submission.get("success") is True
 
 
 class ReadinessBinder:
@@ -185,7 +186,7 @@ def install_readiness(
 
 
 def wait_until_ready(server: Any, timeout: int = 30) -> bool:
-    """Block until ``/v1/readyz`` returns 200 (or ``/health`` as fallback)."""
+    """Wait for readiness. Only legacy servers without the route may use health."""
     import time
     import urllib.error
     import urllib.parse
@@ -207,18 +208,26 @@ def wait_until_ready(server: Any, timeout: int = 30) -> bool:
         f"http://127.0.0.1:{port}/v1/readyz",
         f"http://127.0.0.1:{port}/health",
     )
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
 
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         for url in urls:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                with urllib.request.urlopen(url, timeout=2) as resp:
+                with urllib.request.urlopen(url, timeout=min(2, remaining)) as resp:
                     if resp.status == 200:
                         logger.info("3ds Max MCP server ready on port %s (%s)", port, url)
                         return True
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if exc.code == 404:
+                    continue
             except (urllib.error.URLError, TimeoutError, OSError):
                 pass
-        time.sleep(0.5)
+            break
+        time.sleep(max(0, min(0.5, deadline - time.monotonic())))
 
     logger.warning("3ds Max MCP server not ready after %ss", timeout)
     return False
