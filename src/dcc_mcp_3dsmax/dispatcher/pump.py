@@ -1,24 +1,20 @@
 """3ds Max host-pump helpers backed by ``dcc-mcp-core``.
 
 The core ``HostPumpController`` owns pump lifecycle, scheduling, backoff, and
-statistics.  This module maps 3ds Max's built-in Qt timer (primary) or .NET
-timer (legacy fallback) to the core timer adapter contract and chooses the
-interactive versus standalone dispatcher.
-
-Adapter priority:
-1. ``QtHostTimerAdapter`` — built-in Qt (PySide2/PySide6), 3ds Max 2021+, zero external deps
-2. ``MaxDotNetTimerAdapter`` — pythonnet / System.Windows.Forms.Timer (legacy)
-3. No pump — bridge/server still functional, degraded mode
+statistics. Interactive Max 2022 on Windows prefers posted Win32 messages.
+Other releases retain Qt and legacy .NET timers. Batch mode needs no timer.
 """
 
 from __future__ import annotations
 
 import logging
 import sys
+import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from dcc_mcp_core import HostPumpController, HostPumpSnapshot, QtHostTimerAdapter
 
+from dcc_mcp_3dsmax._version_probe import get_3dsmax_version_string
 from dcc_mcp_3dsmax.dispatcher.standalone import MaxStandaloneDispatcher
 from dcc_mcp_3dsmax.dispatcher.ui import MaxUiDispatcher
 
@@ -27,8 +23,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_BUDGET_MS = 8
 OVERRUN_MULTIPLIER = 2.0
 
-# Module-level singleton guards against repeated create_dispatcher() calls
-# that would leak .NET Timer instances (see MaxDotNetTimerAdapter).
+# The bootstrap and the embedded server share a single dispatcher/pump pair.
+_dispatcher_lock = threading.RLock()
 _dispatcher_instance: Optional[Any] = None
 _pump_instance: Optional["MaxUiPump"] = None
 
@@ -100,13 +96,16 @@ class MaxDotNetTimerAdapter:
 
 
 def _build_adapters() -> List[Any]:
-    """Build timer adapters in priority order for 3ds Max UI pump.
-
-    Priority: QtHostTimerAdapter (built-in Qt, 3ds Max 2021+) →
-    MaxDotNetTimerAdapter (pythonnet/.NET, legacy).
-    """
+    """Build timer adapters in priority order for the active Max release."""
     adapters: List[Any] = []
-    # Primary: Qt-based timer — built into all 3ds Max 2021+ via PySide2/PySide6
+    # Max 2022 can keep an active QTimer without delivering its timeouts.
+    if sys.platform == "win32" and get_3dsmax_version_string() == "2022":
+        try:
+            from dcc_mcp_3dsmax.dispatcher.win_message_timer import MaxMessageTimerAdapter
+
+            adapters.append(MaxMessageTimerAdapter())
+        except (ImportError, OSError):
+            logger.debug("Could not select the Max 2022 message timer", exc_info=True)
     try:
         adapters.append(QtHostTimerAdapter())
     except Exception:
@@ -119,8 +118,7 @@ def _build_adapters() -> List[Any]:
 class MaxUiPump:
     """Compatibility wrapper around ``HostPumpController`` for 3ds Max.
 
-    Tries timer adapters in priority order: Qt (primary) → .NET (legacy).
-    Falls back to degraded no-pump mode if no adapter can be installed.
+    A failed installation leaves the UI dispatcher pending a real host tick.
     """
 
     def __init__(
@@ -131,6 +129,7 @@ class MaxUiPump:
         timer_adapter: Optional[Any] = None,
     ) -> None:
         self._dispatcher = dispatcher
+        self._lifecycle_lock = threading.RLock()
         if timer_adapter is not None:
             self._adapters = [timer_adapter]
         else:
@@ -140,9 +139,6 @@ class MaxUiPump:
             self._adapters[0],
             budget_ms=max(int(budget_ms), 1),
         )
-        attach = getattr(dispatcher, "attach_pump_controller", None)
-        if callable(attach):
-            attach(self._controller)
 
     @property
     def controller(self) -> HostPumpController:
@@ -170,28 +166,51 @@ class MaxUiPump:
         Returns True if a timer adapter was successfully installed,
         False if all adapters failed (degraded no-pump mode).
         """
-        for adapter in self._adapters:
-            try:
-                self._controller.timer_adapter = adapter
-                self._controller.start()
-                logger.info(
-                    "MaxUiPump installed via HostPumpController (budget=%d ms, adapter=%s)",
-                    self._controller.budget_ms,
-                    type(adapter).__name__,
-                )
+        with self._lifecycle_lock:
+            if self.is_installed:
                 return True
+            attach = getattr(self._dispatcher, "attach_pump_controller", None)
+            if callable(attach) and attach(self._controller) is False:
+                return False
+            try:
+                return self._install_timer()
+            finally:
+                if not self.is_installed:
+                    self._detach_controller()
+
+    def _install_timer(self) -> bool:
+        for adapter in self._adapters:
+            self._controller.timer_adapter = adapter
+            try:
+                self._controller.start()
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
                     "MaxUiPump: adapter %s unavailable: %s",
                     type(adapter).__name__,
                     exc,
                 )
+                # Core marks the adapter installed before its initial wakeup.
+                # Roll back both partial installs and failed wakeups before
+                # switching adapters, or start() can silently reuse a dead one.
+                if self._controller.is_running:
+                    self._controller.stop()
+                else:
+                    adapter.uninstall()
                 continue
+
+            if getattr(self._dispatcher, "is_shutdown", False):
+                self._controller.stop()
+                return False
+            logger.info(
+                "MaxUiPump installed via HostPumpController (budget=%d ms, adapter=%s)",
+                self._controller.budget_ms,
+                type(adapter).__name__,
+            )
+            return True
 
         context = _pump_degradation_context()
         logger.warning(
-            "MaxUiPump: install skipped (degradable — bridge/server still functional): "
-            "no timer adapter available | "
+            "MaxUiPump: no timer adapter available; UI work and readiness remain pending | "
             "max_version=%s qt_available=%s pythonnet=%s clr=%s",
             context.get("max_version", "unknown"),
             context.get("qt_available", False),
@@ -201,7 +220,13 @@ class MaxUiPump:
         return False
 
     def uninstall(self) -> None:
-        self._controller.stop()
+        with self._lifecycle_lock:
+            try:
+                self._controller.stop()
+            finally:
+                self._detach_controller()
+
+    def _detach_controller(self) -> None:
         detach = getattr(self._dispatcher, "detach_pump_controller", None)
         if callable(detach):
             detach(self._controller)
@@ -212,36 +237,44 @@ def create_dispatcher(
 ) -> Tuple[Any, Optional[MaxUiPump]]:
     """Create the dispatcher/pump pair for the current 3ds Max environment.
 
-    Returns a cached singleton on subsequent calls to guard against
-    repeated .NET Timer creation (see MaxDotNetTimerAdapter).
+    Reuse the active queue, but never hand out a queue shut down by a
+    previous server instance.
     """
     global _dispatcher_instance, _pump_instance
 
-    if _dispatcher_instance is not None:
-        return _dispatcher_instance, _pump_instance
+    with _dispatcher_lock:
+        if _dispatcher_instance is not None:
+            if not getattr(_dispatcher_instance, "is_shutdown", False):
+                return _dispatcher_instance, _pump_instance
+            reset_dispatcher()
 
-    if _is_standalone_environment():
-        _dispatcher_instance = MaxStandaloneDispatcher()
-        _pump_instance = None
+        if _is_standalone_environment():
+            _dispatcher_instance = MaxStandaloneDispatcher()
+            _pump_instance = None
+        else:
+            dispatcher = MaxUiDispatcher()
+            _pump_instance = MaxUiPump(dispatcher, budget_ms=budget_ms)
+            _dispatcher_instance = dispatcher
         return _dispatcher_instance, _pump_instance
-
-    dispatcher = MaxUiDispatcher()
-    pump = MaxUiPump(dispatcher, budget_ms=budget_ms)
-    _dispatcher_instance = dispatcher
-    _pump_instance = pump
-    return dispatcher, pump
 
 
 def reset_dispatcher() -> None:
-    """Clear the cached singleton so a fresh dispatcher/pump is created next call."""
+    """Retire the timer and its queue so stale references cannot restart it."""
     global _dispatcher_instance, _pump_instance
-    _dispatcher_instance = None
-    _pump_instance = None
+    with _dispatcher_lock:
+        dispatcher = _dispatcher_instance
+        if _pump_instance is not None:
+            _pump_instance.uninstall()
+        _dispatcher_instance = None
+        _pump_instance = None
+    if isinstance(dispatcher, MaxUiDispatcher) and not dispatcher.is_shutdown:
+        dispatcher.shutdown()
 
 
 def get_dispatcher() -> Tuple[Any, Optional[MaxUiPump]]:
     """Return the cached dispatcher/pump singleton, or ``(None, None)``."""
-    return _dispatcher_instance, _pump_instance
+    with _dispatcher_lock:
+        return _dispatcher_instance, _pump_instance
 
 
 def create_pumped_dispatcher(

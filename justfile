@@ -82,7 +82,7 @@ default:
 # Run basic import tests
 @test-imports:
     echo "🧪 Running import tests..."
-    python -m pytest tests/test_basic_imports.py -v 2>/dev/null || echo "⚠️  test_basic_imports.py not found"
+    python -m pytest tests/test_basic.py::TestImports -v
     echo "✅ Import tests passed"
 
 # Run all quick tests (no 3ds Max required)
