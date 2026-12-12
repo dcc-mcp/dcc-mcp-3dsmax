@@ -5,6 +5,7 @@ Run: pytest tests/test_automated_e2e.py -v
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 import threading
@@ -329,7 +330,7 @@ class TestExecutor:
         rt = _install_fake_pymxs(monkeypatch)
         result = run_skill_script(
             str(SKILLS_DIR / "3dsmax-modeling" / "action_create_box.py"),
-            {"width": 12.5, "height": 31, "depth": 7},
+            {"width": 12.5, "height": 31, "depth": 7, "_meta": {"request_id": "box-1"}},
         )
 
         assert result["success"] is True
@@ -408,6 +409,34 @@ class TestApiHelpers:
         assert f()["status"] == "error"  # no pymxs
         _install_fake_pymxs(monkeypatch)
         assert f()["status"] == "success"
+        assert f(_meta={"request_id": "test-request"})["status"] == "success"
+
+    def test_with_max_preserves_generated_call_parameters_and_metadata(self, monkeypatch):
+        from dcc_mcp_3dsmax.api import with_max
+
+        _install_fake_pymxs(monkeypatch)
+        metadata = {"request_id": "test-request"}
+
+        @with_max
+        def typed(width: float, *, name: str = "Box"):
+            """A typed Max tool."""
+            return {"width": width, "name": name}
+
+        @with_max
+        def reads_metadata(*, _meta):
+            return _meta
+
+        @with_max
+        def forwards_keywords(**kwargs):
+            return kwargs
+
+        assert inspect.signature(typed, follow_wrapped=False) == inspect.signature(typed.__wrapped__)
+        assert inspect.getfullargspec(typed).kwonlyargs == ["name"]
+        assert typed.__name__ == "typed" and typed.__doc__ == "A typed Max tool."
+        assert typed(width=3, name="A", _meta=metadata) == {"width": 3, "name": "A"}
+        assert typed(width=3, typo=4)["exception_type"] == "TypeError"
+        assert reads_metadata(_meta=metadata) is metadata
+        assert forwards_keywords(width=3, _meta=metadata) == {"width": 3, "_meta": metadata}
 
 
 # ═══════════════════════════════════════════════════════════════════════════

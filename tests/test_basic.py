@@ -636,7 +636,8 @@ class TestSidecar:
 
         assert max_bootstrap.main() == {"mode": "sidecar"}
 
-    def test_sidecar_bridge_publishes_discovery_url(self, monkeypatch):
+    @pytest.mark.parametrize("installed", [True, False])
+    def test_sidecar_bridge_publishes_discovery_url(self, monkeypatch, installed):
         """Default sidecar startup wires direct discovery calls to the UI dispatcher."""
         import dcc_mcp_3dsmax.dispatcher as dispatcher_module
         from dcc_mcp_3dsmax import max_bootstrap
@@ -645,7 +646,7 @@ class TestSidecar:
         server_kwargs = {}
         fake_dispatcher = object()
         install_calls = []
-        fake_pump = types.SimpleNamespace(install=lambda: install_calls.append("install") or True)
+        fake_pump = types.SimpleNamespace(install=lambda: install_calls.append("install") or installed)
         fake_server = types.SimpleNamespace(port=8765)
         monkeypatch.setattr(max_bootstrap, "_register_process_cleanup", lambda: None)
         monkeypatch.setattr(max_bootstrap, "_install_max_integration", lambda: None)
@@ -698,8 +699,8 @@ class TestSidecar:
         assert captured["dispatcher"] is fake_dispatcher
         assert "execution_bridge" not in captured
 
-    def test_embedded_runtime_falls_back_to_any_affinity_when_pump_not_installed(self, monkeypatch):
-        """When MaxUiPump.install() returns False, default_thread_affinity should be "any"."""
+    def test_embedded_runtime_keeps_ui_affinity_when_pump_not_installed(self, monkeypatch):
+        """Missing timers must not turn an interactive dispatcher into an inline executor."""
         import dcc_mcp_3dsmax.dispatcher as dispatcher_module
         from dcc_mcp_3dsmax import max_bootstrap
 
@@ -718,7 +719,7 @@ class TestSidecar:
 
         assert result["pump"] is fake_pump
         assert install_calls == ["install"]
-        assert captured["dispatcher"] is None
+        assert captured["dispatcher"] is fake_dispatcher
         assert "execution_bridge" not in captured
 
     def test_main_keeps_embedded_runtime_as_explicit_mode(self, monkeypatch):
