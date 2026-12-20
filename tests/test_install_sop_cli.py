@@ -414,13 +414,14 @@ def test_report_schema_version_ignores_cores_artifact_revision(monkeypatch) -> N
     schema keeps the test meaningful across the whole supported Core range.
     """
     cli = _install_cli()
+    artifact_revision = _published_artifact_revision()
+    assert artifact_revision == 2
+
     monkeypatch.setattr(cli, "install_sop_report_schema_version", None)
     monkeypatch.setattr(cli, "_published_schema", lambda: _schema_document(1))
 
-    artifact_revision = _published_artifact_revision()
     assert cli.report_schema_version() == 1
-    if artifact_revision is not None and artifact_revision != 1:
-        assert cli.report_schema_version() != artifact_revision
+    assert cli.report_schema_version() != artifact_revision
 
 
 def test_report_schema_version_falls_back_when_document_is_unreadable(monkeypatch) -> None:
