@@ -11,7 +11,6 @@
 
 <!-- dcc-mcp-coverage-pointer:start -->
 <!-- Generated from dcc-mcp-catalog.yml by scripts/generate_adapter_pointer.py in dcc-mcp/dcc-mcp-core. Do not edit by hand. -->
-
 ## Part of the DCC Buddy host matrix
 
 **dcc-mcp-3dsmax** — Core 3ds Max adapter for DCC Buddy — 3ds Max plugin with host-side
