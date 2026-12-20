@@ -29,6 +29,15 @@ This block is generated from the catalog entry in
 Re-run the generator after changing the catalog.
 <!-- dcc-mcp-coverage-pointer:end -->
 
+## Features
+
+- **Sidecar MCP Server**: Starts `dcc-mcp-server.exe sidecar` and keeps 3ds Max scene edits on the main thread
+- **Progressive Skill Loading**: Discover skills without loading them immediately
+- **Verified Undo/Redo**: `3dsmax-undo` reverses host operations and confirms each step, and every destructive tool declares whether it is undoable — see `docs/UNDO.md`
+- **Shared Gateway**: Registers with the stable gateway at `http://127.0.0.1:9765/mcp`
+- **Job Persistence**: SQLite-based job storage for long-running operations
+- **Prometheus Metrics**: Optional `/metrics` endpoint for monitoring
+
 ## Agent workflow
 
 Choose the connection path that matches your client:
@@ -238,15 +247,6 @@ dcc-mcp-3dsmax install --json --yes --dcc-path $dccPath --python $pythonExe
 dcc-mcp-3dsmax verify --json --dcc-path $dccPath --python $pythonExe
 ```
 
-## Features
-
-- **Sidecar MCP Server**: Starts `dcc-mcp-server.exe sidecar` and keeps 3ds Max scene edits on the main thread
-- **Progressive Skill Loading**: Discover skills without loading them immediately
-- **Verified Undo/Redo**: `3dsmax-undo` reverses host operations and confirms each step, and every destructive tool declares whether it is undoable — see `docs/UNDO.md`
-- **Shared Gateway**: Registers with the stable gateway at `http://127.0.0.1:9765/mcp`
-- **Job Persistence**: SQLite-based job storage for long-running operations
-- **Prometheus Metrics**: Optional `/metrics` endpoint for monitoring
-
 ## Agent install (recommended)
 
 The fastest way to install is to let your AI agent do it. In Cursor, Claude, or
@@ -400,4 +400,3 @@ of disappearing into a generic `PermissionError`.
 ## License
 
 MIT
-
