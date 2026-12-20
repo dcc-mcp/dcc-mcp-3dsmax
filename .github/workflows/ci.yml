@@ -106,6 +106,40 @@ jobs:
       - name: Check package
         run: python -m twine check dist/*
 
+  # ── Release workflow integrity ────────────────────────────────────────────
+  # Kept as an independent job that explicitly installs pytest and PyYAML so
+  # the digest check runs even if dev dependencies ever drop PyYAML, without
+  # waiting for package builds or a 3ds Max host.
+  # Deliberately NOT a required status check.
+  release-workflow-integrity:
+    name: release workflow integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest and PyYAML
+        run: python -m pip install pytest pyyaml
+
+      - name: Verify the release workflow against its approved snapshot
+        run: python -m pytest tests/test_release_workflow_integrity.py -v --tb=short --noconftest
+
+      - name: Record the approved digest
+        run: |
+          {
+            echo "### Release workflow digest"
+            echo
+            echo "Canonical digest of \`.github/workflows/release.yml\`, bound to the approved snapshot in \`scripts/ci/\`:"
+            echo
+            echo '```'
+            python scripts/ci/check_release_workflow_digest.py --print-digest
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # ── Python 3.7 syntax gate ──────────────────────────────────────────────
   # 3ds Max 2022 embeds Python 3.7; pure-Python modules must remain
   # syntax-compatible with 3.7. This job runs check_py37_syntax.py with a
