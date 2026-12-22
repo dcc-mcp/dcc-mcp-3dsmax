@@ -1,0 +1,393 @@
+"""Offline contract and pymxs-double tests for dcc-mcp/model-state@1 adoption."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from dcc_mcp_3dsmax import _model_state as contract  # noqa: E402
+
+MODELING_DIR = ROOT / "src" / "dcc_mcp_3dsmax" / "skills" / "3dsmax-modeling"
+
+
+def _load(script_name: str):
+    path = MODELING_DIR / script_name
+    spec = importlib.util.spec_from_file_location("modeling_" + path.stem, str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _install(monkeypatch, runtime) -> None:
+    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
+
+
+def _state(**overrides):
+    payload = {
+        "schema_name": "dcc-mcp/model-state",
+        "schema_version": 1,
+        "partial": False,
+        "unavailable": [],
+        "parts": ["body", "rotor_main"],
+        "hierarchy": ["root", "root/body", "root/rotor_main"],
+        "meshes": [
+            {
+                "name": "body",
+                "uv_sets": 1,
+                "vertex_count": 24,
+                "material": "mat_metal",
+                "is_non_manifold": False,
+            },
+            {
+                "name": "rotor_main",
+                "uv_sets": 1,
+                "vertex_count": 12,
+                "material": "mat_dark",
+                "is_non_manifold": False,
+            },
+        ],
+        "objects": [
+            {"name": "body", "transform": {"position": [0.0, 0.0, 0.0]}, "euler": [0.0, 0.0, 0.0]},
+            {"name": "rotor_main", "transform": {"position": [0.0, 0.0, 10.0]}, "euler": [0.0, 0.0, 90.0]},
+        ],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _spec(**overrides):
+    document = {
+        "schema_name": "dcc-mcp/model-spec",
+        "schema_version": 1,
+        "checks": list(contract.MODEL_CHECK_NAMES),
+        "required_parts": ["body", "rotor_main"],
+        "required_hierarchy": ["root/body"],
+        "required_materials": ["mat_metal", "mat_dark"],
+        "min_uv_coverage": 1.0,
+        "allow_non_manifold": False,
+        "euler_max_abs_degrees": 360.0,
+    }
+    document.update(overrides)
+    return document
+
+
+def _reference_summary(**overrides):
+    summary = {
+        "translation": [0.0, 0.0, 0.0],
+        "rotation_degrees": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0],
+        "bounds_min": [-10.0, -10.0, -5.0],
+        "bounds_max": [10.0, 10.0, 5.0],
+        "color": [0.4, 0.5, 0.6],
+        "silhouette": [0, 1, 1, 0],
+        "perceptual_hash": 0b10101010,
+    }
+    summary.update(overrides)
+    return summary
+
+
+# ── Pure contract ──────────────────────────────────────────────────────
+
+
+def test_export_matches_core_schema_and_passes_full_spec():
+    state = _state()
+    contract.validate_model_state_export(state)
+    assert contract.check_model_state(state, _spec())["status"] == "pass"
+
+    from dcc_mcp_core.verification.scene_spec import validate_scene_vs_spec
+    from dcc_mcp_core.verification.schemas import validate_state_export
+
+    validate_state_export(state, "dcc-mcp/model-state")
+    core_result = validate_scene_vs_spec(state, _spec())
+    assert core_result.status == "pass"
+
+
+def test_unavailable_checks_roll_up_to_unknown_not_pass():
+    state = _state(unavailable=["uv_coverage"])
+    verdict = contract.check_model_state(state, _spec())
+    assert verdict["status"] == "unknown"
+    assert next(item for item in verdict["checks"] if item["check"] == "uv_coverage")["status"] == "unknown"
+
+    state_partial = _state(partial=True)
+    assert contract.check_model_state(state_partial, _spec())["status"] == "unknown"
+
+
+def test_concrete_failure_wins_over_unknown():
+    meshes = [dict(entry) for entry in _state()["meshes"]]
+    meshes[0]["uv_sets"] = 0
+    state = _state(meshes=meshes, unavailable=["non_manifold"])
+    verdict = contract.check_model_state(state, _spec())
+    assert verdict["status"] == "fail"
+    assert any(item["check"] == "uv_coverage" for item in verdict["failures"])
+
+
+@pytest.mark.parametrize(
+    "mutated",
+    [
+        {"schema_version": 2},
+        {"unavailable": ["not_a_check"]},
+        {"unavailable": ["parts", "parts"]},
+    ],
+)
+def test_invalid_state_export_is_rejected(mutated):
+    with pytest.raises(ValueError):
+        contract.validate_model_state_export(_state(**mutated))
+
+
+def test_alignment_is_bounded_deterministic_and_reports_incomplete_evidence():
+    reference = _reference_summary()
+    aligned = contract.evaluate_reference_fit(reference, _reference_summary())
+    assert aligned["status"] == "pass"
+
+    shifted = contract.evaluate_reference_fit(reference, _reference_summary(translation=[0.0, 0.0, 1.0]))
+    assert shifted["status"] == "fail"
+    assert any(item["check"] == "surface_alignment" for item in shifted["failures"])
+
+    unbounded = contract.evaluate_reference_fit(
+        reference,
+        _reference_summary(translation=[0.0, 0.0, 500.0]),
+        max_translation=1.0,
+    )
+    assert unbounded["within_alignment_bounds"] is False
+    assert unbounded["status"] == "fail"
+
+    incomplete = contract.evaluate_reference_fit(
+        reference,
+        _reference_summary(silhouette=None),
+    )
+    assert incomplete["status"] == "unknown"
+
+
+def test_fixed_view_plan_and_capture_validation():
+    planned = contract.plan_review_views()
+    assert [entry["view"] for entry in planned["plan"]] == list(contract.REVIEW_VIEWS)
+    assert planned["resolution"] == [1920, 1080]
+
+    good = [{"view": view, "width": 1920, "height": 1080} for view in contract.REVIEW_VIEWS]
+    assert contract.validate_review_evidence(good)["passed"] is True
+    bad = list(good)
+    bad[1] = {"view": "side", "width": 800, "height": 600, "blank": True}
+    assert contract.validate_review_evidence(bad)["passed"] is False
+
+
+def test_modifier_probe_keeps_rejected_parameters_and_rolls_unknown_up():
+    requested = {"modifier_class": "Lathe", "properties": {"degrees": 360.0, "segs": 16}}
+    readback = {"modifier_class": "Lathe", "properties": {"degrees": 360.0}}
+    rejected = [{"parameter": "segs", "requested": 16, "error": "ignored"}]
+    probe = contract.build_accepted_modifier_probe(requested, readback, rejected, geometry_verified=True)
+    assert probe["status"] == "fail"
+    assert probe["rejected_parameters"] == rejected
+
+    unknown = contract.build_accepted_modifier_probe(
+        requested,
+        {"modifier_class": "Lathe", "properties": {"degrees": 360.0, "segs": 16}},
+        [],
+        geometry_verified=None,
+    )
+    assert unknown["status"] == "unknown"
+    assert "geometry" in unknown["unverified_parameters"]
+
+    assert contract.determine_modeling_status("pass", "pass", "pass", "unknown")["status"] == "unknown"
+    assert contract.determine_modeling_status("pass", "fail", "pass", "pass")["status"] == "fail"
+
+
+# ── pymxs doubles ──────────────────────────────────────────────────────
+
+
+class Point3:
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = float(x), float(y), float(z)
+
+    def __iter__(self):
+        return iter((self.x, self.y, self.z))
+
+
+class FakeModifier:
+    def __init__(self, name, **properties):
+        self.__class__.__name__ = name
+        self._properties = dict(properties)
+
+    def __getattr__(self, name):
+        try:
+            return self._properties[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+
+class FakeNode:
+    def __init__(
+        self,
+        name,
+        *,
+        vertex_count=8,
+        uv_sets=1,
+        material="mat_metal",
+        euler=(0.0, 0.0, 0.0),
+        modifiers=None,
+        non_manifold=False,
+        bounds=None,
+        suppress_euler=False,
+    ):
+        self._suppress_euler = suppress_euler
+        self.name = name
+        self.handle = abs(hash(name)) % 100000
+        self.parent = None
+        self.position = Point3(0.0, 0.0, 0.0)
+        self.scale = Point3(1.0, 1.0, 1.0)
+        self.rotation = None if self._suppress_euler else Point3(*euler)
+        self.material = types.SimpleNamespace(name=material) if material else None
+        self.modifiers = modifiers or []
+        self.vertex_count = vertex_count
+        self.uv_channels = list(range(uv_sets)) if uv_sets else []
+        self.is_non_manifold = non_manifold
+        self._bounds = bounds
+
+    @property
+    def baseObject(self):
+        return self
+
+
+class FakePolyOp:
+    def __init__(self, runtime):
+        self.runtime = runtime
+
+    def getNumVerts(self, node):
+        return node.vertex_count
+
+    def getNumMaps(self, node):
+        return len(node.uv_channels)
+
+    def getNumEdges(self, node):
+        return 12
+
+    def getEdgeFaces(self, node, edge_index=None):
+        if edge_index is None:
+            return self.runtime.edge_faces if self.runtime.expose_manifold else None
+        faces = self.runtime.edge_faces
+        if not faces or edge_index > len(faces):
+            return ()
+        return faces[edge_index - 1]
+
+
+class FakeRuntime:
+    def __init__(
+        self, *, expose_manifold=False, edge_faces=None, expose_bounds=True, suppress_euler=False, no_poly_op=False
+    ):
+        self.nodes = []
+        self.expose_manifold = expose_manifold
+        self.edge_faces = edge_faces
+        self.expose_bounds = expose_bounds
+        self.suppress_euler = suppress_euler
+        self.polyOp = None if no_poly_op else FakePolyOp(self)
+
+    @property
+    def objects(self):
+        return list(self.nodes)
+
+    def getNodeByName(self, name):
+        return next((node for node in self.nodes if node.name == name), None)
+
+    def Matrix3(self, value):
+        return value
+
+    def nodeGetBoundingBox(self, node, matrix):
+        if not self.expose_bounds:
+            raise RuntimeError("bounds unavailable")
+        return [Point3(-10.0, -10.0, 0.0), Point3(10.0, 10.0, 20.0)]
+
+
+def test_export_model_state_action_uses_pymxs_double(monkeypatch):
+    runtime = FakeRuntime(expose_manifold=True, edge_faces=[[1, 2]] * 12)
+    body = FakeNode("body", modifiers=[FakeModifier("Lathe", degrees=360.0, segs=16)])
+    rotor = FakeNode("rotor_main", euler=(0.0, 0.0, 90.0))
+    rotor.parent = body
+    runtime.nodes.extend([body, rotor])
+    _install(monkeypatch, runtime)
+
+    module = _load("action_export_model_state.py")
+    result = module.main(spec=_spec(required_hierarchy=["body/rotor_main"]))
+
+    assert result["success"] is True, result
+    state = result["data"]["model_state"]
+    assert state["schema_name"] == "dcc-mcp/model-state"
+    assert state["partial"] is False
+    assert state["unavailable"] == []
+    assert "body/rotor_main" in state["hierarchy"]
+    assert result["data"]["verdict"]["status"] == "pass"
+
+
+def test_export_declares_unavailable_checks_when_host_cannot_prove_them(monkeypatch):
+    runtime = FakeRuntime(expose_bounds=False, no_poly_op=True)
+    runtime.nodes.append(FakeNode("body", material=None, suppress_euler=True))
+    _install(monkeypatch, runtime)
+
+    module = _load("action_export_model_state.py")
+    result = module.main(spec=_spec())
+
+    state = result["data"]["model_state"]
+    assert state["partial"] is True
+    assert {"non_manifold", "euler"}.issubset(set(state["unavailable"]))
+    assert result["data"]["verdict"]["status"] == "unknown"
+    assert result["success"] is True
+
+
+def test_verify_native_modifier_readback_exposes_rejected_parameters(monkeypatch):
+    runtime = FakeRuntime()
+    runtime.nodes.append(FakeNode("body", modifiers=[FakeModifier("Lathe", degrees=360.0, segs=16)]))
+    _install(monkeypatch, runtime)
+
+    module = _load("action_verify_native_modifier.py")
+    rejected = [{"parameter": "weldCore", "requested": True, "error": "ignored"}]
+    result = module.main(
+        node_name="body",
+        modifier_class="Lathe",
+        properties={"degrees": 360.0, "segs": 16},
+        rejected_parameters=rejected,
+    )
+    assert result["success"] is False
+    probe = result["data"]["probe"]
+    assert probe["status"] == "fail"
+    assert probe["rejected_parameters"] == rejected
+
+    missing = module.main(
+        node_name="body",
+        modifier_class="Lathe",
+        properties={"degrees": 360.0, "notExposed": 7},
+    )
+    assert missing["data"]["probe"]["status"] == "unknown"
+    assert "notExposed" in missing["data"]["probe"]["unverified_parameters"]
+
+
+def test_action_tools_for_reference_and_review_evidence():
+    reference = _reference_summary()
+    align = _load("action_align_reference.py")
+    assert align.main(reference, _reference_summary())["data"]["alignment"]["status"] == "pass"
+    assert align.main(reference, _reference_summary(rotation_degrees=[0.0, 0.0, 90.0]))["success"] is False
+
+    review = _load("action_plan_review_views.py")
+    plan = review.main()
+    assert len(plan["data"]["result"]["plan"]) == 4
+    captures = [{"view": entry["view"], "width": 1920, "height": 1080} for entry in plan["data"]["result"]["plan"]]
+    assert review.main(captures=captures)["data"]["result"]["passed"] is True
+
+
+def test_modeling_tools_yaml_exposes_verification_contracts():
+    data = yaml.safe_load((MODELING_DIR / "tools.yaml").read_text(encoding="utf-8"))
+    by_name = {tool["name"]: tool for tool in data["tools"]}
+    for name in (
+        "export_model_state",
+        "verify_modeling_state",
+        "verify_native_modifier",
+        "align_reference",
+        "plan_review_views",
+    ):
+        assert name in by_name
+        assert (MODELING_DIR / by_name[name]["source_file"]).is_file()

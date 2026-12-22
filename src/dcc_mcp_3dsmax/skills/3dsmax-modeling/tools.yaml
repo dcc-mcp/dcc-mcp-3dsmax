@@ -1041,3 +1041,282 @@ tools:
           cap_start: true
           cap_end: true
         note: "Loft two matching profiles into a capped duct surface"
+
+  - name: export_model_state
+    description: >-
+      Export the live 3ds Max scene as a dcc-mcp/model-state@1 payload with
+      object hierarchy, topology, UV/material facts, transforms, and explicit
+      unavailable checks. Optionally evaluate a strict model-spec@1 document;
+      partial host capabilities are reported as unknown rather than passed.
+    source_file: action_export_model_state.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        spec:
+          type: object
+          description: Optional strict model-spec@1 document to evaluate after export.
+        max_objects:
+          type: integer
+          minimum: 1
+          maximum: 512
+          description: Maximum number of scene nodes to export.
+    output_schema: &output_schema
+      type: object
+      additionalProperties: true
+      properties:
+        success: {type: boolean}
+        status: {type: string}
+        message: {type: string}
+        data: {type: object}
+    timeout_hint_secs: 15
+    read_only: true
+    destructive: false
+    idempotent: true
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false}
+    intent: "Export dcc-mcp/model-state@1 from the live scene with explicit unavailable checks."
+    tool_role: read_only
+    risk: low
+    search_aliases: ["export_model_state", "model state", "scene state export"]
+    side_effects:
+      creates: false
+      modifies: false
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: []
+    produces: ["model_state", "verification_result"]
+    call_examples:
+      - arguments:
+          spec:
+            checks: [parts, hierarchy, materials, uv_coverage, non_manifold, euler]
+            required_parts: ["body"]
+        note: "Export normalized modeling state and evaluate a spec"
+
+  - name: verify_modeling_state
+    description: >-
+      Run the six canonical modeling checks (parts, hierarchy, materials,
+      uv_coverage, non_manifold, euler) against a model-state@1 export or the
+      live scene. A partial export or unavailable check yields unknown, never
+      a silent pass.
+    source_file: action_verify_modeling_state.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [spec]
+      properties:
+        spec:
+          type: object
+          description: Strict model-spec@1 document with a non-empty checks array.
+        model_state:
+          type: object
+          description: Optional dcc-mcp/model-state@1 export; defaults to the live scene.
+    output_schema: *output_schema
+    timeout_hint_secs: 15
+    read_only: true
+    destructive: false
+    idempotent: true
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false}
+    intent: "Verify a model-state@1 export against a strict modeling spec."
+    tool_role: read_only
+    risk: low
+    search_aliases: ["verify_modeling_state", "validate scene vs spec", "modeling checks"]
+    side_effects:
+      creates: false
+      modifies: false
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: []
+    produces: ["verification_result", "model_state"]
+
+  - name: verify_native_modifier
+    description: >-
+      Read back a native modifier's parameters and geometry bound after a
+      modeling mutation. Returns pass, unknown, or fail and keeps rejected
+      parameters visible; unverified host values roll up to unknown.
+    source_file: action_verify_native_modifier.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [node_name, modifier_class]
+      properties:
+        node_name:
+          type: string
+          minLength: 1
+          description: Scene node carrying the native modifier.
+        modifier_class:
+          type: string
+          minLength: 1
+          description: Native modifier class name, e.g. Lathe, Loft, or Sweep.
+        properties:
+          type: object
+          description: Requested modifier properties to read back.
+        rejected_parameters:
+          type: array
+          items: {type: object}
+          description: Parameters the host rejected during the mutation, kept visible in the verdict.
+        verify_geometry:
+          type: boolean
+          default: true
+          description: Also verify a finite node bounding box.
+    output_schema: *output_schema
+    timeout_hint_secs: 15
+    read_only: true
+    destructive: false
+    idempotent: true
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false}
+    intent: "Verify native modifier parameters and geometry readback after a mutation."
+    tool_role: read_only
+    risk: low
+    search_aliases: ["verify_native_modifier", "modifier readback", "parameter verification"]
+    side_effects:
+      creates: false
+      modifies: false
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: []
+    produces: ["modifier_readback", "verification_result"]
+
+  - name: align_reference
+    description: >-
+      Deterministic, bounded reference-fit evaluation on state summaries:
+      compares sampled surface positions, colors, and optional silhouettes /
+      perceptual hashes inside declared pose bounds. Rejects unbounded searches
+      and reports unknown when reference evidence is incomplete.
+    source_file: action_align_reference.py
+    execution: sync
+    affinity: main
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [reference, candidate]
+      properties:
+        reference:
+          type: object
+          description: Reference state summary with translation, rotation_degrees, bounds_min, bounds_max, and optional color/silhouette/perceptual_hash.
+        candidate:
+          type: object
+          description: Candidate state summary in the same shape.
+        max_translation:
+          type: number
+          minimum: 0
+          default: 5.0
+          description: Maximum allowed translation delta in scene units.
+        max_rotation_degrees:
+          type: number
+          minimum: 0
+          default: 15.0
+          description: Maximum allowed per-axis Euler rotation delta in degrees.
+        max_scale_delta:
+          type: number
+          minimum: 0
+          default: 0.05
+          description: Maximum allowed per-axis scale delta.
+        grid:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items: {type: integer, minimum: 1, maximum: 32}
+          description: Surface sampling grid; defaults to [8, 8].
+        position_tolerance:
+          type: number
+          minimum: 0
+          default: 0.001
+        color_tolerance:
+          type: number
+          minimum: 0
+          default: 0.001
+        silhouette_iou_min:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0.9
+        hash_distance_max:
+          type: integer
+          minimum: 0
+          default: 8
+    output_schema: *output_schema
+    timeout_hint_secs: 10
+    read_only: true
+    destructive: false
+    idempotent: true
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false}
+    intent: "Evaluate bounded reference fit against a deterministic state summary."
+    tool_role: read_only
+    risk: low
+    search_aliases: ["align_reference", "reference fit", "bounded alignment"]
+    side_effects:
+      creates: false
+      modifies: false
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: []
+    produces: ["alignment_result", "verification_result"]
+
+  - name: plan_review_views
+    description: >-
+      Emit the deterministic fixed-view review plan (front, side, top,
+      three-quarter at a fixed resolution) and validate capture metadata
+      against it. Capture validation flags missing, wrong-resolution, blank,
+      hidden, or blocked views.
+    source_file: action_plan_review_views.py
+    execution: sync
+    affinity: main
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        captures:
+          type: array
+          items: {type: object}
+          description: Optional capture metadata entries with view, width, height, and quality flags.
+        views:
+          type: array
+          items: {type: string, enum: [front, side, top, three_quarter]}
+          description: Views to plan or require.
+        resolution:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items: {type: integer, minimum: 1, maximum: 4096}
+          description: Fixed capture resolution [width, height].
+    output_schema: *output_schema
+    timeout_hint_secs: 10
+    read_only: true
+    destructive: false
+    idempotent: true
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false}
+    intent: "Emit a deterministic fixed-view review plan and validate capture metadata."
+    tool_role: read_only
+    risk: low
+    search_aliases: ["plan_review_views", "fixed view", "review evidence"]
+    side_effects:
+      creates: false
+      modifies: false
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: []
+    produces: ["review_view_plan", "verification_result"]
