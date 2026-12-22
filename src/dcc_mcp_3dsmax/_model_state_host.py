@@ -83,6 +83,10 @@ def _number_list(value: Any) -> Optional[List[float]]:
 
 
 def _point3_list(value: Any) -> Optional[List[float]]:
+    # 3ds Max Quat also exposes .x/.y/.z plus .w; those are Euler components
+    # only after explicit conversion via asEulerAngles().
+    if hasattr(value, "w"):
+        return None
     if hasattr(value, "x") and hasattr(value, "y") and hasattr(value, "z"):
         try:
             return _number_list([value.x, value.y, value.z])
@@ -349,7 +353,7 @@ def _is_geometry_node(node: Any, runtime: Any) -> bool:
     return False
 
 
-def _hierarchy_paths(node: Any, names: set) -> List[str]:
+def _hierarchy_paths(node: Any, names: set) -> str:
     """Build ancestor paths using only parent names present in the export."""
     segments: List[str] = []
     current = node
@@ -393,7 +397,8 @@ def export_model_state(runtime: Any, *, max_objects: int = MAX_OBJECTS) -> Dict[
             "objects": [],
             "errors": {"scene_nodes": str(exc)},
         }
-    if len(nodes) > max_objects:
+    truncated = len(nodes) > max_objects
+    if truncated:
         nodes = nodes[:max_objects]
 
     parts: List[str] = []
@@ -483,7 +488,7 @@ def export_model_state(runtime: Any, *, max_objects: int = MAX_OBJECTS) -> Dict[
     payload: Dict[str, Any] = {
         "schema_name": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
-        "partial": bool(unavailable) or len(nodes) > max_objects,
+        "partial": bool(unavailable) or truncated,
         "unavailable": unavailable,
         "parts": parts,
         "hierarchy": hierarchy,
@@ -551,8 +556,6 @@ def verify_modifier_write(
         return build_accepted_modifier_probe(requested, {}, rejected_parameters or [], geometry_verified=False)
     modifiers = list(getattr(node, "modifiers", []) or [])
     modifier = next((entry for entry in modifiers if modifier_class.lower() in type(entry).__name__.lower()), None)
-    if modifier is None and modifiers:
-        modifier = modifiers[-1]
     if modifier is None:
         return build_accepted_modifier_probe(requested, {}, rejected_parameters or [], geometry_verified=False)
     readback_props, missing = _read_modifier_properties(runtime, modifier, list(properties or {}))

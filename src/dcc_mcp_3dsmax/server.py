@@ -434,8 +434,29 @@ class MaxMcpServer(DccServerBase):
 
     def start(self, *, install_atexit_hook: bool = True) -> "MaxMcpServer":
         """Start the MCP HTTP server.  Returns *self* for chaining."""
+        # Core 0.22.6 serves /v1/call only from loaded skills; in standalone
+        # batch mode there is no progressive-loading client, so load all
+        # discovered skills before publishing the HTTP handle.
+        if self._uses_standalone_affinity_override():
+            self._configure_skill_load_transform()
         super().start(install_atexit_hook=install_atexit_hook)
+        if self._uses_standalone_affinity_override():
+            self._load_discovered_skills_for_standalone()
         return self
+
+    def _load_discovered_skills_for_standalone(self) -> None:
+        """Load discovered skills eagerly for standalone batch REST calls."""
+        skills = []
+        try:
+            skills = list(getattr(self, "_server", None).discovered_skills() or [])
+        except Exception as exc:  # noqa: BLE001 - catalog introspection is best-effort.
+            logger.debug("[%s] discovered_skills unavailable: %s", _DCC_NAME, exc)
+            return
+        for name in skills:
+            try:
+                self._server.load_skill(name)
+            except Exception as exc:  # noqa: BLE001 - keep starting on a bad skill.
+                logger.debug("[%s] standalone load_skill(%r) failed: %s", _DCC_NAME, name, exc)
 
     def stop(self) -> None:
         """Stop the MCP server and drain any attached 3ds Max dispatcher."""

@@ -22,7 +22,10 @@ def main(
         if runtime is None:
             return {"success": False, "status": "error", "message": "pymxs runtime is not available", "data": {}}
         model_state = export_model_state(runtime)
-    verdict = check_model_state(model_state, spec)
+    try:
+        verdict = check_model_state(model_state, spec)
+    except ValueError as exc:
+        return {"success": False, "status": "error", "message": str(exc), "data": {}}
     return {
         "success": verdict["status"] != "fail",
         "status": "success" if verdict["status"] != "fail" else "error",

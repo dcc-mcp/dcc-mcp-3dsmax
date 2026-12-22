@@ -18,12 +18,15 @@ def main(
     runtime = get_runtime()
     if runtime is None:
         return {"success": False, "status": "error", "message": "pymxs runtime is not available", "data": {}}
-    state = export_model_state(runtime, **({"max_objects": max_objects} if max_objects is not None else {}))
-    data: Dict[str, Any] = {"model_state": state}
-    verdict = None
-    if spec is not None:
-        verdict = check_model_state(state, spec)
-        data["verdict"] = verdict
+    try:
+        state = export_model_state(runtime, **({"max_objects": max_objects} if max_objects is not None else {}))
+        data: Dict[str, Any] = {"model_state": state}
+        verdict = None
+        if spec is not None:
+            verdict = check_model_state(state, spec)
+            data["verdict"] = verdict
+    except ValueError as exc:
+        return {"success": False, "status": "error", "message": str(exc), "data": {}}
     status = "success" if verdict is None or verdict["status"] != "fail" else "error"
     message = (
         "Exported dcc-mcp/model-state@1"

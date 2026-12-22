@@ -592,7 +592,12 @@ def evaluate_reference_fit(
     ref_hash = reference.get("perceptual_hash")
     candidate_hash = candidate.get("perceptual_hash")
     if ref_hash is not None and candidate_hash is not None:
-        if not isinstance(ref_hash, int) or not isinstance(candidate_hash, int):
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value < 2**64
+            for value in (ref_hash, candidate_hash)
+        ):
             raise ValueError("perceptual_hash must be a 64-bit integer")
         distance = bin(ref_hash ^ candidate_hash).count("1")
         aligned["perceptual_hash_distance"] = distance
@@ -609,6 +614,25 @@ def evaluate_reference_fit(
     aligned["status"] = "fail" if failures else "pass"
     aligned["passed"] = not failures
     return aligned
+
+
+def _modifier_property_matches(expected: Any, actual: Any) -> Optional[bool]:
+    """Compare one requested modifier property with its readback value.
+
+    Returns ``None`` when the value cannot be verified rather than guessing.
+    """
+    if isinstance(expected, bool):
+        return isinstance(actual, bool) and actual == expected
+    if isinstance(expected, (int, float)):
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+            return False
+        expected_number, actual_number = float(expected), float(actual)
+        if not (math.isfinite(expected_number) and math.isfinite(actual_number)):
+            return None
+        return math.isclose(expected_number, actual_number, rel_tol=1e-6, abs_tol=1e-6)
+    if isinstance(expected, (str, list, dict)):
+        return isinstance(actual, type(expected)) and actual == expected
+    return None
 
 
 def build_accepted_modifier_probe(
@@ -631,16 +655,10 @@ def build_accepted_modifier_probe(
             unverified.append(name)
             continue
         actual = observed_props[name]
-        matched = (
-            bool(expected) is bool(actual)
-            if isinstance(expected, bool)
-            else (
-                isinstance(actual, (int, float))
-                and not isinstance(actual, bool)
-                and math.isclose(float(expected), float(actual), rel_tol=1e-6, abs_tol=1e-6)
-            )
-        )
-        if not matched:
+        matched = _modifier_property_matches(expected, actual)
+        if matched is None:
+            unverified.append(name)
+        elif not matched:
             mismatches.append({"parameter": name, "requested": expected, "actual": actual})
     rejected_list = [dict(entry) for entry in rejected]
     if mismatches or rejected_list:

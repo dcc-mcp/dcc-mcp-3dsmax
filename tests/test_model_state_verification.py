@@ -199,6 +199,47 @@ def test_modifier_probe_keeps_rejected_parameters_and_rolls_unknown_up():
     assert contract.determine_modeling_status("pass", "fail", "pass", "pass")["status"] == "fail"
 
 
+def test_modifier_probe_handles_numeric_boolean_and_other_property_types():
+    requested = {
+        "modifier_class": "Lathe",
+        "properties": {
+            "degrees": 360.0,
+            "weldCore": True,
+            "name": "lathe_01",
+            "enum_value": "smooth",
+        },
+    }
+    exact = contract.build_accepted_modifier_probe(
+        requested,
+        {"modifier_class": "Lathe", "properties": {
+            "degrees": 360.0,
+            "weldCore": True,
+            "name": "lathe_01",
+            "enum_value": "smooth",
+        }},
+        [],
+        geometry_verified=True,
+    )
+    assert exact["status"] == "pass"
+
+    loose_bool = contract.build_accepted_modifier_probe(
+        {"modifier_class": "Lathe", "properties": {"weldCore": True}},
+        {"modifier_class": "Lathe", "properties": {"weldCore": 1}},
+        [],
+        geometry_verified=True,
+    )
+    assert loose_bool["status"] == "fail"
+    assert loose_bool["mismatched_parameters"][0]["parameter"] == "weldCore"
+
+    non_numeric = contract.build_accepted_modifier_probe(
+        {"modifier_class": "Lathe", "properties": {"degrees": "full", "weldCore": "yes"}},
+        {"modifier_class": "Lathe", "properties": {"degrees": "full", "weldCore": "yes"}},
+        [],
+        geometry_verified=True,
+    )
+    assert non_numeric["status"] == "pass"
+
+
 # ── pymxs doubles ──────────────────────────────────────────────────────
 
 
@@ -208,6 +249,15 @@ class Point3:
 
     def __iter__(self):
         return iter((self.x, self.y, self.z))
+
+
+class Quat:
+    def __init__(self, x, y, z, w, euler):
+        self.x, self.y, self.z, self.w = float(x), float(y), float(z), float(w)
+        self._euler = euler
+
+    def asEulerAngles(self):
+        return Point3(*self._euler)
 
 
 class FakeModifier:
@@ -231,6 +281,7 @@ class FakeNode:
         uv_sets=1,
         material="mat_metal",
         euler=(0.0, 0.0, 0.0),
+        rotation=None,
         modifiers=None,
         non_manifold=False,
         bounds=None,
@@ -242,7 +293,7 @@ class FakeNode:
         self.parent = None
         self.position = Point3(0.0, 0.0, 0.0)
         self.scale = Point3(1.0, 1.0, 1.0)
-        self.rotation = None if self._suppress_euler else Point3(*euler)
+        self.rotation = rotation if rotation is not None else (None if self._suppress_euler else Point3(*euler))
         self.material = types.SimpleNamespace(name=material) if material else None
         self.modifiers = modifiers or []
         self.vertex_count = vertex_count
@@ -364,6 +415,45 @@ def test_verify_native_modifier_readback_exposes_rejected_parameters(monkeypatch
     )
     assert missing["data"]["probe"]["status"] == "unknown"
     assert "notExposed" in missing["data"]["probe"]["unverified_parameters"]
+
+
+def test_quat_rotation_converts_to_euler_degrees(monkeypatch):
+    runtime = FakeRuntime()
+    # 3ds Max pymxs returns a Quat whose x/y/z are quaternion components.
+    runtime.nodes.append(FakeNode("body", rotation=Quat(0.0, 0.0, 1.0, 0.0, (180.0, 0.0, 0.0))))
+    _install(monkeypatch, runtime)
+
+    module = _load("action_export_model_state.py")
+    result = module.main()
+    state = result["data"]["model_state"]
+    assert state["objects"][0]["euler"] == [180.0, 0.0, 0.0]
+    assert state["objects"][0]["transform"]["rotation_degrees"] == [180.0, 0.0, 0.0]
+
+
+def test_max_objects_truncation_marks_export_partial(monkeypatch):
+    runtime = FakeRuntime()
+    runtime.nodes.extend(FakeNode("node_{}".format(index)) for index in range(6))
+    _install(monkeypatch, runtime)
+
+    module = _load("action_export_model_state.py")
+    result = module.main(max_objects=3)
+    state = result["data"]["model_state"]
+    assert len(state["parts"]) == 3
+    assert state["partial"] is True
+
+
+def test_verify_modifier_write_does_not_fallback_to_unrelated_modifier(monkeypatch):
+    runtime = FakeRuntime()
+    runtime.nodes.append(FakeNode("body", modifiers=[FakeModifier("Lathe", degrees=360.0, segs=16)]))
+    _install(monkeypatch, runtime)
+
+    module = _load("action_verify_native_modifier.py")
+    result = module.main(node_name="body", modifier_class="TurboSmooth", properties={"iterations": 2})
+    probe = result["data"]["probe"]
+    assert probe["status"] == "fail"
+    assert probe["passed"] is False
+    assert probe["readback_properties"] == {}
+    assert "iterations" in probe["unverified_parameters"]
 
 
 def test_action_tools_for_reference_and_review_evidence():
