@@ -103,32 +103,45 @@ def _node_handle(node: Any) -> Optional[int]:
     return _int_value(getattr(node, "handle", None))
 
 
-def _read_euler(runtime: Any, node: Any) -> Tuple[bool, Optional[List[float]]]:
-    """Read XYZ Euler rotation in degrees, or report that it is unavailable."""
-    rotation = getattr(node, "rotation", None)
-    if rotation is not None:
-        values = _point3_list(rotation)
-        if values is not None:
-            return True, values
-        # A quaternion-like rotation has a w component; convert with the
-        # runtime's asEulerAngles helper when the host provides one.
+def _euler_from_rotation(runtime: Any, rotation: Any) -> Optional[List[float]]:
+    """Convert a quaternion or Euler-like rotation into XYZ degrees."""
+    if rotation is None:
+        return None
+    if hasattr(rotation, "w"):
+        # 3ds Max node.rotation is a Quat whose x/y/z are not Euler degrees.
+        quat_to_euler = getattr(runtime, "quatToEuler", None)
+        if callable(quat_to_euler):
+            try:
+                converted = quat_to_euler(rotation)
+                if hasattr(converted, "w"):
+                    return None
+                return _point3_list(converted)
+            except Exception:  # noqa: BLE001 - try other conversion helpers.
+                pass
         as_euler = getattr(rotation, "asEulerAngles", None)
         if callable(as_euler):
             try:
-                values = _point3_list(as_euler())
-                if values is not None:
-                    return True, values
+                return _point3_list(as_euler())
             except Exception:  # noqa: BLE001 - try other candidates.
                 pass
+        return None
+    return _point3_list(rotation)
+
+
+def _read_euler(runtime: Any, node: Any) -> Tuple[bool, Optional[List[float]]]:
+    """Read XYZ Euler rotation in degrees, or report that it is unavailable."""
+    values = _euler_from_rotation(runtime, getattr(node, "rotation", None))
+    if values is not None:
+        return True, values
     for name in ("rotationEuler", "euler", "rotation_xyz"):
-        values = _point3_list(getattr(node, name, None))
+        values = _euler_from_rotation(runtime, getattr(node, name, None))
         if values is not None:
             return True, values
     getter = getattr(runtime, "getProperty", None)
     if callable(getter):
         for name in ("rotation", "rotationEuler"):
             try:
-                values = _point3_list(getter(node, name))
+                values = _euler_from_rotation(runtime, getter(node, name))
                 if values is not None:
                     return True, values
             except Exception:  # noqa: BLE001
@@ -353,27 +366,33 @@ def _is_geometry_node(node: Any, runtime: Any) -> bool:
     return False
 
 
-def _hierarchy_paths(node: Any, names: set) -> str:
-    """Build ancestor paths using only parent names present in the export."""
+def _hierarchy_paths(node: Any, names: set) -> Tuple[bool, str]:
+    """Build ancestor paths, reporting when traversal had to stop early."""
     segments: List[str] = []
     current = node
     seen = set()
-    for _ in range(64):
+    complete = False
+    for _ in range(MAX_OBJECTS):
         name = _node_name(current)
         if not name:
-            return []
+            return False, ""
         segments.append(name)
         parent = getattr(current, "parent", None)
         if parent is None:
+            complete = True
             break
         key = id(parent)
         if key in seen:
-            break
+            # A cycle means the ancestor chain cannot be represented completely.
+            return False, ""
         seen.add(key)
         if _node_name(parent) not in names:
+            complete = True
             break
         current = parent
-    return "/".join(reversed(segments))
+    if not complete:
+        return False, ""
+    return True, "/".join(reversed(segments))
 
 
 def export_model_state(runtime: Any, *, max_objects: int = MAX_OBJECTS) -> Dict[str, Any]:
@@ -421,8 +440,8 @@ def export_model_state(runtime: Any, *, max_objects: int = MAX_OBJECTS) -> Dict[
             hierarchy_readable = False
             continue
         parts.append(name)
-        path = _hierarchy_paths(node, names)
-        if path:
+        complete_path, path = _hierarchy_paths(node, names)
+        if complete_path and path:
             hierarchy.append(path)
         else:
             hierarchy_readable = False
@@ -440,6 +459,10 @@ def export_model_state(runtime: Any, *, max_objects: int = MAX_OBJECTS) -> Dict[
         objects.append(obj)
 
         if not _is_geometry_node(node, runtime):
+            if _read_vertex_count(runtime, node) is None:
+                uv_readable = False
+                manifold_readable = False
+                materials_readable = False
             continue
 
         uv_sets = _read_uv_sets(runtime, node)
@@ -464,7 +487,9 @@ def export_model_state(runtime: Any, *, max_objects: int = MAX_OBJECTS) -> Dict[
             "uv_sets": uv_sets if uv_sets is not None else 0,
             "vertex_count": vertex_count if vertex_count is not None else 0,
             "material": material_name if material_known else None,
-            "is_non_manifold": bool(is_non_manifold) if is_non_manifold is not None else None,
+            # Core's model-state@1 schema requires a boolean; unproven
+            # manifoldness is declared unavailable and must not read as clean.
+            "is_non_manifold": True if is_non_manifold is None else bool(is_non_manifold),
         }
         if bounds is not None:
             mesh_entry["bounds"] = bounds
@@ -498,6 +523,9 @@ def export_model_state(runtime: Any, *, max_objects: int = MAX_OBJECTS) -> Dict[
     if errors:
         payload["errors"] = errors
     validate_model_state_export(payload)
+    from dcc_mcp_core.verification.schemas import validate_state_export
+
+    validate_state_export(payload, SCHEMA_NAME)
     return payload
 
 
@@ -532,6 +560,21 @@ def _read_modifier_properties(runtime: Any, modifier: Any, names: Sequence[str])
     return found, missing
 
 
+def _host_modifier_class_name(runtime: Any, modifier_class: str) -> str:
+    """Resolve a requested modifier class through the host's class lookup."""
+    target = str(modifier_class)
+    lookup = getattr(runtime, "getClass", None)
+    if callable(lookup):
+        try:
+            resolved = lookup(target)
+            name = getattr(resolved, "className", None) or getattr(resolved, "name", None)
+            if isinstance(name, str) and name:
+                return name.lower()
+        except Exception:  # noqa: BLE001 - fall back to the requested spelling.
+            pass
+    return target.lower()
+
+
 @with_max
 def verify_modifier_write(
     node_name: str,
@@ -553,11 +596,17 @@ def verify_modifier_write(
     node = runtime.getNodeByName(str(node_name)) if callable(getattr(runtime, "getNodeByName", None)) else None
     requested = {"modifier_class": modifier_class, "properties": dict(properties or {})}
     if node is None:
-        return build_accepted_modifier_probe(requested, {}, rejected_parameters or [], geometry_verified=False)
+        return build_accepted_modifier_probe(requested, {}, rejected_parameters or [], geometry_verified=None)
     modifiers = list(getattr(node, "modifiers", []) or [])
-    modifier = next((entry for entry in modifiers if modifier_class.lower() in type(entry).__name__.lower()), None)
+    expected_class = _host_modifier_class_name(runtime, modifier_class)
+    modifier = None
+    for entry in modifiers:
+        actual_class = type(entry).__name__.lower()
+        if actual_class == expected_class or actual_class == modifier_class.lower():
+            modifier = entry
+            break
     if modifier is None:
-        return build_accepted_modifier_probe(requested, {}, rejected_parameters or [], geometry_verified=False)
+        return build_accepted_modifier_probe(requested, {}, rejected_parameters or [], geometry_verified=None)
     readback_props, missing = _read_modifier_properties(runtime, modifier, list(properties or {}))
     geometry_verified: Optional[bool] = None
     if verify_geometry:

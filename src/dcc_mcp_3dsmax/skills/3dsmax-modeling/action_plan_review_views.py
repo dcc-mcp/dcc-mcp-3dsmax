@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from dcc_mcp_3dsmax._model_state import validate_review_evidence
+from dcc_mcp_3dsmax._model_state import plan_review_views, validate_review_evidence
 
 
 def main(
@@ -14,6 +14,14 @@ def main(
 ) -> Dict[str, Any]:
     """Emit the fixed-view plan, or validate capture metadata against it."""
     try:
+        if captures is None:
+            result = plan_review_views(views=views, resolution=resolution)
+            return {
+                "success": True,
+                "status": "success",
+                "message": "Planned {} review view(s).".format(len(result["plan"])),
+                "data": {"result": result},
+            }
         result = validate_review_evidence(captures, views=views, resolution=resolution)
     except ValueError as exc:
         return {"success": False, "status": "error", "message": str(exc), "data": {}}

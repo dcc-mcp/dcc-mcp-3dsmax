@@ -446,13 +446,18 @@ class MaxMcpServer(DccServerBase):
 
     def _load_discovered_skills_for_standalone(self) -> None:
         """Load discovered skills eagerly for standalone batch REST calls."""
+        if getattr(self, "_registration_minimal_mode", None) is not None:
+            return
         skills = []
         try:
-            skills = list(getattr(self, "_server", None).discovered_skills() or [])
+            skills = [entry["name"] if isinstance(entry, dict) else getattr(entry, "name", "")
+                      for entry in (self._server.list_skills() or [])]
         except Exception as exc:  # noqa: BLE001 - catalog introspection is best-effort.
-            logger.debug("[%s] discovered_skills unavailable: %s", _DCC_NAME, exc)
+            logger.debug("[%s] list_skills unavailable: %s", _DCC_NAME, exc)
             return
         for name in skills:
+            if not name:
+                continue
             try:
                 self._server.load_skill(name)
             except Exception as exc:  # noqa: BLE001 - keep starting on a bad skill.

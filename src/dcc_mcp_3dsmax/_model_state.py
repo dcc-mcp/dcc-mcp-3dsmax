@@ -14,7 +14,7 @@ imports, no compiled extensions, and no ``pymxs`` dependency.
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 SCHEMA_NAME = "dcc-mcp/model-state"
 SCHEMA_VERSION = 1
@@ -164,12 +164,8 @@ def validate_model_state_export(payload: Any) -> None:
                 raise ValueError("mesh {} must be a non-negative integer".format(key))
         if mesh.get("material") is not None and not isinstance(mesh.get("material"), str):
             raise ValueError("mesh material must be a string or null")
-        if (
-            "is_non_manifold" in mesh
-            and mesh["is_non_manifold"] is not None
-            and not isinstance(mesh["is_non_manifold"], bool)
-        ):
-            raise ValueError("mesh is_non_manifold must be a boolean or null")
+        if "is_non_manifold" in mesh and not isinstance(mesh["is_non_manifold"], bool):
+            raise ValueError("mesh is_non_manifold must be a boolean")
         if "bounds" in mesh:
             bounds = mesh["bounds"]
             if not isinstance(bounds, Mapping):
@@ -202,6 +198,45 @@ def validate_model_state_export(payload: Any) -> None:
                 raise ValueError("object euler must contain three numbers")
 
 
+_CONCRETE_FAILURE_MESSAGES: Dict[str, frozenset] = {
+    "parts": frozenset(("missing required part",)),
+    "hierarchy": frozenset(("missing hierarchy path",)),
+    "materials": frozenset(("mesh has no material", "mesh material not in required_materials")),
+    "uv_coverage": frozenset(("UV coverage below minimum",)),
+    "non_manifold": frozenset(("mesh is non-manifold",)),
+    "euler": frozenset(("object euler exceeds bounds",)),
+}
+
+
+def _proven_partial_failures(
+    state: Mapping[str, Any],
+    spec: Mapping[str, Any],
+    partial: bool,
+    unavailable: set,
+) -> List[Tuple[str, str, Dict[str, Any]]]:
+    """Collect violations that retained evidence proves even on a partial export."""
+    proven: List[Tuple[str, str, Dict[str, Any]]] = []
+    if not partial and "euler" not in unavailable:
+        return proven
+    maximum = float(spec.get("euler_max_abs_degrees", 360.0))
+    for obj in state.get("objects") or []:
+        if "euler" not in obj or not isinstance(obj["euler"], (list, tuple)) or len(obj["euler"]) != 3:
+            continue
+        try:
+            values = _triple(obj["euler"], "object euler")
+        except ValueError:
+            continue
+        if any(abs(value) > maximum for value in values):
+            proven.append(
+                (
+                    "euler",
+                    "object euler exceeds bounds",
+                    {"object": obj["name"], "euler": values, "max_abs_degrees": maximum},
+                )
+            )
+    return proven
+
+
 def check_model_state(state: Mapping[str, Any], spec: Mapping[str, Any]) -> Dict[str, Any]:
     """Run the requested modeling checks against a state export.
 
@@ -229,9 +264,24 @@ def check_model_state(state: Mapping[str, Any], spec: Mapping[str, Any]) -> Dict
                 }
             )
             continue
+        # Even a partial export can retain evidence that proves a concrete
+        # failure; never let an ``unknown`` check erase a proven violation.
         check_failures = _run_check(state, normalized_spec, name)
-        checks.append({"check": name, "status": "fail" if check_failures else "pass", "passed": not check_failures})
-        failures.extend(check_failures)
+        proven = [item for item in check_failures if item["message"] in _CONCRETE_FAILURE_MESSAGES[name]]
+        missing_euler = bool(name == "euler" and any(
+            item["message"] == "object euler unavailable" for item in check_failures
+        ))
+        status = "fail" if proven else "unknown" if missing_euler else "pass"
+        checks.append({"check": name, "status": status, "passed": status == "pass"})
+        failures.extend(proven)
+    for name, message, detail in _proven_partial_failures(state, normalized_spec, partial, unavailable):
+        if name not in normalized_spec["checks"]:
+            continue
+        failures.append({"check": name, "message": message, "detail": detail})
+        for check in checks:
+            if check["check"] == name:
+                check["status"] = "fail"
+                check.pop("reason", None)
     status = "fail" if failures else "unknown" if any(check["status"] == "unknown" for check in checks) else "pass"
     return {"status": status, "passed": status == "pass", "checks": checks, "failures": failures}
 
@@ -287,10 +337,12 @@ def _run_check(state: Mapping[str, Any], spec: Mapping[str, Any], name: str) -> 
                     )
     elif name == "euler":
         maximum = float(spec.get("euler_max_abs_degrees", 360.0))
+        missing_evidence = False
         for obj in state.get("objects") or []:
             if "euler" not in obj:
+                missing_evidence = True
                 continue
-            values = [float(value) for value in obj["euler"]]
+            values = _triple(obj["euler"], "object euler")
             if any(abs(value) > maximum for value in values):
                 failures.append(
                     {
@@ -299,6 +351,10 @@ def _run_check(state: Mapping[str, Any], spec: Mapping[str, Any], name: str) -> 
                         "detail": {"object": obj["name"], "euler": values, "max_abs_degrees": maximum},
                     }
                 )
+        if missing_evidence:
+            failures.append(
+                {"check": "euler", "message": "object euler unavailable", "detail": {"reason": "missing euler"}}
+            )
     return failures
 
 
@@ -477,6 +533,39 @@ def _sample_box(bounds_min: Sequence[float], bounds_max: Sequence[float], grid: 
     return samples
 
 
+def _map_to_bounds(
+    point: Sequence[float],
+    src_min: Sequence[float],
+    src_max: Sequence[float],
+    dst_min: Sequence[float],
+    dst_max: Sequence[float],
+) -> List[float]:
+    """Map a normalized box-surface coordinate from one bounds box into another."""
+    mapped: List[float] = []
+    for axis in range(3):
+        span = float(src_max[axis]) - float(src_min[axis])
+        if span == 0.0:
+            mapped.append(float(dst_min[axis]))
+        else:
+            fraction = (float(point[axis]) - float(src_min[axis])) / span
+            mapped.append(float(dst_min[axis]) + fraction * (float(dst_max[axis]) - float(dst_min[axis])))
+    return mapped
+
+
+def _surface_extent_mismatch(
+    reference: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    tolerance: float,
+) -> float:
+    """Report how far candidate bounds exceed the reference box, if at all."""
+    deviation = 0.0
+    for axis in range(3):
+        low_gap = float(reference["bounds_min"][axis]) - float(candidate["bounds_min"][axis])
+        high_gap = float(candidate["bounds_max"][axis]) - float(reference["bounds_max"][axis])
+        deviation = max(deviation, low_gap, high_gap)
+    return deviation if deviation > tolerance else 0.0
+
+
 def evaluate_reference_fit(
     reference: Mapping[str, Any],
     candidate: Mapping[str, Any],
@@ -521,10 +610,11 @@ def evaluate_reference_fit(
     ref_scale = _scale_triple(reference.get("scale", [1.0, 1.0, 1.0]), "reference.scale")
     scale_deltas = [candidate_scale[i] - ref_scale[i] for i in range(3)]
 
+    epsilon = 1e-9
     within_bounds = (
         all(abs(value) <= limits["max_translation"] + tolerance for value in deltas)
-        and all(abs(value) <= limits["max_rotation_degrees"] + tolerance for value in rotation_deltas)
-        and all(abs(value) <= limits["max_scale_delta"] + tolerance for value in scale_deltas)
+        and all(abs(value) <= limits["max_rotation_degrees"] + epsilon for value in rotation_deltas)
+        and all(abs(value) <= limits["max_scale_delta"] + epsilon for value in scale_deltas)
     )
     aligned: Dict[str, Any] = {
         "translation_delta": [round(value, 6) for value in deltas],
@@ -540,25 +630,27 @@ def evaluate_reference_fit(
         return aligned
 
     ref_points = _sample_box(reference["bounds_min"], reference["bounds_max"], limits["grid"])
-    ref_color = reference.get("color", [0.5, 0.5, 0.5])
-    candidate_color = candidate.get("color", ref_color)
-    if (
-        isinstance(ref_color, (str, bytes))
-        or not isinstance(ref_color, Sequence)
-        or len(ref_color) != 3
-        or isinstance(candidate_color, (str, bytes))
-        or not isinstance(candidate_color, Sequence)
-        or len(candidate_color) != 3
-    ):
-        raise ValueError("reference.color and candidate.color must be RGB triples")
+    candidate_points = [
+        _map_to_bounds(
+            point,
+            candidate["bounds_min"],
+            candidate["bounds_max"],
+            reference["bounds_min"],
+            reference["bounds_max"],
+        )
+        for point in _sample_box(candidate["bounds_min"], candidate["bounds_max"], limits["grid"])
+    ]
+    ref_color = _triple(reference.get("color", [0.5, 0.5, 0.5]), "reference.color")
+    candidate_color = _triple(candidate.get("color", ref_color), "candidate.color")
     max_distance = 0.0
-    for point in ref_points:
+    for point in ref_points + candidate_points:
         expected = _apply_transform(point, reference["translation"], reference["rotation_degrees"], ref_scale)
         actual = _apply_transform(point, candidate["translation"], candidate["rotation_degrees"], candidate_scale)
         distance = math.sqrt(sum((expected[i] - actual[i]) ** 2 for i in range(3)))
         max_distance = max(max_distance, distance)
+    max_distance = max(max_distance, _surface_extent_mismatch(reference, candidate, tolerance))
     aligned["surface_max_deviation"] = round(max_distance, 6)
-    aligned["color_delta"] = [round(float(candidate_color[i]) - float(ref_color[i]), 6) for i in range(3)]
+    aligned["color_delta"] = [round(candidate_color[i] - ref_color[i], 6) for i in range(3)]
     failures: List[Dict[str, Any]] = []
     if max_distance > tolerance:
         failures.append({"check": "surface_alignment", "deviation": round(max_distance, 6)})

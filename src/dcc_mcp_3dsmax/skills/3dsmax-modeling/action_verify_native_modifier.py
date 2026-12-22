@@ -21,13 +21,19 @@ def main(
         return {"success": False, "status": "error", "message": "modifier_class is required", "data": {}}
     if properties is not None and not isinstance(properties, dict):
         return {"success": False, "status": "error", "message": "properties must be a JSON object", "data": {}}
-    probe = verify_modifier_write(
-        node_name.strip(),
-        modifier_class.strip(),
-        properties or {},
-        rejected_parameters=rejected_parameters or [],
-        verify_geometry=verify_geometry,
-    )
+    try:
+        probe = verify_modifier_write(
+            node_name.strip(),
+            modifier_class.strip(),
+            properties or {},
+            rejected_parameters=rejected_parameters or [],
+            verify_geometry=verify_geometry,
+        )
+    except ValueError as exc:
+        return {"success": False, "status": "error", "message": str(exc), "data": {}}
+    if not isinstance(probe, dict) or probe.get("status") not in ("pass", "unknown", "fail"):
+        message = probe.get("message", "modifier verification failed") if isinstance(probe, dict) else "modifier verification failed"
+        return {"success": False, "status": "error", "message": str(message), "data": {"result": probe}}
     return {
         "success": probe["status"] != "fail",
         "status": "success" if probe["status"] != "fail" else "error",

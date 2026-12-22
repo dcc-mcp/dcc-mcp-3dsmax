@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from dcc_mcp_3dsmax import _model_state as contract  # noqa: E402
+from dcc_mcp_3dsmax._model_state import MAX_OBJECTS  # noqa: E402
 
 MODELING_DIR = ROOT / "src" / "dcc_mcp_3dsmax" / "skills" / "3dsmax-modeling"
 
@@ -450,8 +451,9 @@ def test_verify_modifier_write_does_not_fallback_to_unrelated_modifier(monkeypat
     module = _load("action_verify_native_modifier.py")
     result = module.main(node_name="body", modifier_class="TurboSmooth", properties={"iterations": 2})
     probe = result["data"]["probe"]
-    assert probe["status"] == "fail"
+    assert probe["status"] == "unknown"
     assert probe["passed"] is False
+    assert probe["geometry_verified"] is None
     assert probe["readback_properties"] == {}
     assert "iterations" in probe["unverified_parameters"]
 
@@ -467,6 +469,120 @@ def test_action_tools_for_reference_and_review_evidence():
     assert len(plan["data"]["result"]["plan"]) == 4
     captures = [{"view": entry["view"], "width": 1920, "height": 1080} for entry in plan["data"]["result"]["plan"]]
     assert review.main(captures=captures)["data"]["result"]["passed"] is True
+
+
+def test_review_fixes_guard_partial_alignment_and_host_errors(monkeypatch):
+    # Partial exports remain unknown unless retained evidence proves a failure.
+    state = _state(partial=True, objects=[
+        {"name": "body", "transform": {}, "euler": [90.0, 0.0, 0.0]},
+        {"name": "rotor_main", "transform": {}},
+    ])
+    verdict = contract.check_model_state(state, _spec(checks=["parts", "euler"], euler_max_abs_degrees=45.0))
+    assert verdict["status"] == "fail"
+    assert any(item["check"] == "euler" for item in verdict["failures"])
+    unknown = contract.check_model_state(_state(partial=True), _spec(checks=["parts", "euler"]))
+    assert unknown["status"] == "unknown"
+
+    # Missing euler evidence on a supplied complete state is unknown, not pass.
+    no_euler = _state(objects=[{"name": "body", "transform": {}}])
+    missing_verdict = contract.check_model_state(no_euler, _spec(checks=["euler"]))
+    assert missing_verdict["status"] == "unknown"
+
+    # Position tolerance must not widen rotation or scale limits.
+    reference = _reference_summary()
+    scaled = contract.evaluate_reference_fit(
+        reference,
+        _reference_summary(scale=[1.5, 1.5, 1.5]),
+        position_tolerance=1.0,
+        max_scale_delta=0.05,
+        max_translation=1.0,
+    )
+    assert scaled["within_alignment_bounds"] is False
+    rotated = contract.evaluate_reference_fit(
+        reference,
+        _reference_summary(rotation_degrees=[0.0, 0.0, 90.0]),
+        position_tolerance=1.0,
+        max_rotation_degrees=15.0,
+        max_translation=1.0,
+    )
+    assert rotated["within_alignment_bounds"] is False
+
+    # Candidate bounds affect the surface deviation; identical bounds stay zero.
+    assert contract.evaluate_reference_fit(
+        reference, _reference_summary(bounds_max=[20.0, 10.0, 5.0]), max_scale_delta=0.05, max_translation=1.0
+    )["status"] == "fail"
+    assert contract.evaluate_reference_fit(reference, _reference_summary())["surface_max_deviation"] == 0.0
+    with pytest.raises(ValueError):
+        contract.evaluate_reference_fit(reference, _reference_summary(color=[None, 0.0, 0.0]))
+
+    # Plan-only mode must not report failed captures.
+    review = _load("action_plan_review_views.py")
+    plan = review.main()
+    assert plan["success"] is True
+    assert "failed" not in plan["message"]
+    assert review.main(captures=[])["data"]["result"]["passed"] is False
+
+    # Host errors from with_max must not be reported as success.
+    modifier_action = _load("action_verify_native_modifier.py")
+    monkeypatch.setattr(
+        "dcc_mcp_3dsmax._model_state_host.verify_modifier_write",
+        lambda *args, **kwargs: {"status": "error", "message": "pymxs runtime is not available"},
+    )
+    error = modifier_action.main(node_name="body", modifier_class="Lathe")
+    assert error["success"] is False
+    assert error["status"] == "error"
+    assert "pymxs" in error["message"]
+
+
+def test_partial_host_export_satisfies_core_schema_and_flags_unproven_checks(monkeypatch):
+    from dcc_mcp_core.verification.schemas import validate_state_export
+
+    runtime = FakeRuntime(no_poly_op=True)
+    runtime.nodes.append(FakeNode("body", material=None, suppress_euler=True))
+    _install(monkeypatch, runtime)
+
+    result = _load("action_export_model_state.py").main(spec=_spec())
+    state = result["data"]["model_state"]
+    validate_state_export(state, "dcc-mcp/model-state")
+    assert state["partial"] is True
+    assert state["meshes"][0]["is_non_manifold"] is True
+    assert "non_manifold" in state["unavailable"]
+    assert result["data"]["verdict"]["status"] == "unknown"
+
+
+def test_deep_hierarchy_and_unreadable_geometry_declare_unavailable(monkeypatch):
+    runtime = FakeRuntime(expose_manifold=True, edge_faces=[[1, 2]] * 12)
+    nodes = [FakeNode("node_{}".format(index), vertex_count=8) for index in range(70)]
+    for index in range(1, len(nodes)):
+        nodes[index].parent = nodes[index - 1]
+    runtime.nodes.extend(nodes)
+    _install(monkeypatch, runtime)
+
+    state = _load("action_export_model_state.py").main(max_objects=70)["data"]["model_state"]
+    assert state["partial"] is False
+    assert "hierarchy" not in state["unavailable"]
+
+    # Beyond MAX_OBJECTS, the ancestor chain can no longer be fully resolved.
+    deep = [FakeNode("deep_{}".format(index), vertex_count=8) for index in range(MAX_OBJECTS + 2)]
+    for index in range(1, len(deep)):
+        deep[index].parent = deep[index - 1]
+    runtime.nodes = deep
+    _install(monkeypatch, runtime)
+    state = _load("action_export_model_state.py").main(max_objects=MAX_OBJECTS + 2)["data"]["model_state"]
+    assert state["partial"] is True
+    assert "hierarchy" in state["unavailable"]
+
+    unreadable = FakeNode("native_box", vertex_count=None)
+    unreadable.numVerts = None
+    unreadable.vertices = None
+    unreadable.uv_channels = None
+    unreadable.numMaps = None
+    unreadable.material = None
+    runtime = FakeRuntime(no_poly_op=True)
+    runtime.nodes.append(unreadable)
+    _install(monkeypatch, runtime)
+    state = _load("action_export_model_state.py").main()["data"]["model_state"]
+    assert {"uv_coverage", "non_manifold", "materials"}.issubset(set(state["unavailable"]))
 
 
 def test_modeling_tools_yaml_exposes_verification_contracts():

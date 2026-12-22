@@ -21,14 +21,16 @@ def test_live_scene_exports_model_state_and_verifies_a_native_primitive():
         pytest.skip("requires a live 3ds Max pymxs runtime")
 
     box = rt.Box(width=40.0, height=40.0, length=40.0, name="smoke_state_box")
-    state = export_model_state(rt)
-    assert state["schema_name"] == "dcc-mcp/model-state"
-    assert state["schema_version"] == 1
-    assert "smoke_state_box" in state["parts"]
-    assert any(entry["name"] == "smoke_state_box" for entry in state["meshes"])
-    assert any(entry["name"] == "smoke_state_box" for entry in state["objects"])
+    try:
+        state = export_model_state(rt)
+        assert state["schema_name"] == "dcc-mcp/model-state"
+        assert state["schema_version"] == 1
+        assert "smoke_state_box" in state["parts"]
+        assert any(entry["name"] == "smoke_state_box" for entry in state["meshes"])
+        assert any(entry["name"] == "smoke_state_box" for entry in state["objects"])
 
-    verdict = check_model_state(state, {"checks": ["parts", "hierarchy", "euler"]})
-    assert verdict["status"] in ("pass", "unknown")
-    assert all(check["status"] != "fail" for check in verdict["checks"])
-    rt.delete(box)
+        verdict = check_model_state(state, {"checks": ["parts", "hierarchy", "euler"]})
+        assert verdict["status"] in ("pass", "unknown")
+        assert all(check["status"] != "fail" for check in verdict["checks"])
+    finally:
+        rt.delete(box)
