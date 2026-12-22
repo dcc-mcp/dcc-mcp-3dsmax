@@ -340,30 +340,16 @@ def _read_material(node: Any) -> Tuple[bool, Optional[str], Optional[str]]:
     return False, None, "material has no readable name"
 
 
-def _is_geometry_node(node: Any, runtime: Any) -> bool:
-    """Return whether *node* contributes geometry facts to the state export."""
+def _is_geometry_node(node: Any, runtime: Any) -> Optional[bool]:
+    """Classify a node as geometry (True), known non-geometry (False), or unreadable (None)."""
     base = getattr(node, "baseObject", None)
     class_name = type(base).__name__ if base is not None else type(node).__name__
     tokens = (class_name + " " + type(node).__name__).lower()
     if any(word in tokens for word in ("camera", "light", "dummy", "pointhelper", "helper")):
         return False
-    poly_op = getattr(runtime, "polyOp", None)
-    mesh_op = getattr(runtime, "meshOp", None)
-    if poly_op is not None:
-        ok, value = _call(poly_op, _NUM_VERTS, (node,))
-        if ok and _int_value(value) is not None:
-            return True
-    if mesh_op is not None:
-        ok, value = _call(mesh_op, _NUM_VERTS, (node,))
-        if ok and _int_value(value) is not None:
-            return True
-    for attr in ("numVerts", "vertex_count", "vertices"):
-        value = getattr(node, attr, None)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return True
-        if hasattr(value, "__len__"):
-            return True
-    return False
+    if _read_vertex_count(runtime, node) is not None:
+        return True
+    return None
 
 
 def _hierarchy_paths(node: Any, names: set) -> Tuple[bool, str]:
@@ -458,11 +444,13 @@ def export_model_state(runtime: Any, *, max_objects: int = MAX_OBJECTS) -> Dict[
             obj["bounds"] = bounds
         objects.append(obj)
 
-        if not _is_geometry_node(node, runtime):
-            if _read_vertex_count(runtime, node) is None:
-                uv_readable = False
-                manifold_readable = False
-                materials_readable = False
+        geometry_class = _is_geometry_node(node, runtime)
+        if geometry_class is False:
+            continue
+        if geometry_class is None:
+            uv_readable = False
+            manifold_readable = False
+            materials_readable = False
             continue
 
         uv_sets = _read_uv_sets(runtime, node)
@@ -611,7 +599,8 @@ def verify_modifier_write(
     geometry_verified: Optional[bool] = None
     if verify_geometry:
         bounds = _read_bounds(runtime, node)
-        geometry_verified = bounds is not None and all(math.isfinite(value) for value in bounds["min"] + bounds["max"])
+        if bounds is not None:
+            geometry_verified = all(math.isfinite(value) for value in bounds["min"] + bounds["max"])
     probe = build_accepted_modifier_probe(
         requested,
         {"modifier_class": type(modifier).__name__, "properties": readback_props},

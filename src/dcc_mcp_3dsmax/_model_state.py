@@ -533,39 +533,6 @@ def _sample_box(bounds_min: Sequence[float], bounds_max: Sequence[float], grid: 
     return samples
 
 
-def _map_to_bounds(
-    point: Sequence[float],
-    src_min: Sequence[float],
-    src_max: Sequence[float],
-    dst_min: Sequence[float],
-    dst_max: Sequence[float],
-) -> List[float]:
-    """Map a normalized box-surface coordinate from one bounds box into another."""
-    mapped: List[float] = []
-    for axis in range(3):
-        span = float(src_max[axis]) - float(src_min[axis])
-        if span == 0.0:
-            mapped.append(float(dst_min[axis]))
-        else:
-            fraction = (float(point[axis]) - float(src_min[axis])) / span
-            mapped.append(float(dst_min[axis]) + fraction * (float(dst_max[axis]) - float(dst_min[axis])))
-    return mapped
-
-
-def _surface_extent_mismatch(
-    reference: Mapping[str, Any],
-    candidate: Mapping[str, Any],
-    tolerance: float,
-) -> float:
-    """Report how far candidate bounds exceed the reference box, if at all."""
-    deviation = 0.0
-    for axis in range(3):
-        low_gap = float(reference["bounds_min"][axis]) - float(candidate["bounds_min"][axis])
-        high_gap = float(candidate["bounds_max"][axis]) - float(reference["bounds_max"][axis])
-        deviation = max(deviation, low_gap, high_gap)
-    return deviation if deviation > tolerance else 0.0
-
-
 def evaluate_reference_fit(
     reference: Mapping[str, Any],
     candidate: Mapping[str, Any],
@@ -630,25 +597,28 @@ def evaluate_reference_fit(
         return aligned
 
     ref_points = _sample_box(reference["bounds_min"], reference["bounds_max"], limits["grid"])
-    candidate_points = [
-        _map_to_bounds(
-            point,
-            candidate["bounds_min"],
-            candidate["bounds_max"],
-            reference["bounds_min"],
-            reference["bounds_max"],
-        )
-        for point in _sample_box(candidate["bounds_min"], candidate["bounds_max"], limits["grid"])
-    ]
+    candidate_points = _sample_box(candidate["bounds_min"], candidate["bounds_max"], limits["grid"])
     ref_color = _triple(reference.get("color", [0.5, 0.5, 0.5]), "reference.color")
     candidate_color = _triple(candidate.get("color", ref_color), "candidate.color")
     max_distance = 0.0
-    for point in ref_points + candidate_points:
+    for point in ref_points:
         expected = _apply_transform(point, reference["translation"], reference["rotation_degrees"], ref_scale)
         actual = _apply_transform(point, candidate["translation"], candidate["rotation_degrees"], candidate_scale)
         distance = math.sqrt(sum((expected[i] - actual[i]) ** 2 for i in range(3)))
         max_distance = max(max_distance, distance)
-    max_distance = max(max_distance, _surface_extent_mismatch(reference, candidate, tolerance))
+    for point in candidate_points:
+        expected = _apply_transform(point, reference["translation"], reference["rotation_degrees"], ref_scale)
+        actual = _apply_transform(point, candidate["translation"], candidate["rotation_degrees"], candidate_scale)
+        distance = math.sqrt(sum((expected[i] - actual[i]) ** 2 for i in range(3)))
+        max_distance = max(max_distance, distance)
+    # Bounds differences in either direction must affect the surface result.
+    for index in range(3):
+        ref_span = float(reference["bounds_max"][index]) - float(reference["bounds_min"][index])
+        cand_span = float(candidate["bounds_max"][index]) - float(candidate["bounds_min"][index])
+        cand_center = 0.5 * (float(candidate["bounds_max"][index]) + float(candidate["bounds_min"][index]))
+        ref_center = 0.5 * (float(reference["bounds_max"][index]) + float(reference["bounds_min"][index]))
+        deviation = max(abs(cand_span - ref_span) * 0.5, abs(cand_center - ref_center))
+        max_distance = max(max_distance, deviation)
     aligned["surface_max_deviation"] = round(max_distance, 6)
     aligned["color_delta"] = [round(candidate_color[i] - ref_color[i], 6) for i in range(3)]
     failures: List[Dict[str, Any]] = []

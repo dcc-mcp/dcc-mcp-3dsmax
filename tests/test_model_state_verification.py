@@ -318,7 +318,7 @@ class FakePolyOp:
         return len(node.uv_channels)
 
     def getNumEdges(self, node):
-        return 12
+        return 12 if getattr(node, "vertex_count", None) else None
 
     def getEdgeFaces(self, node, edge_index=None):
         if edge_index is None:
@@ -507,10 +507,18 @@ def test_review_fixes_guard_partial_alignment_and_host_errors(monkeypatch):
     )
     assert rotated["within_alignment_bounds"] is False
 
-    # Candidate bounds affect the surface deviation; identical bounds stay zero.
-    assert contract.evaluate_reference_fit(
+    # Candidate bounds affect the surface deviation in both directions.
+    larger = contract.evaluate_reference_fit(
         reference, _reference_summary(bounds_max=[20.0, 10.0, 5.0]), max_scale_delta=0.05, max_translation=1.0
-    )["status"] == "fail"
+    )
+    smaller = contract.evaluate_reference_fit(
+        reference, _reference_summary(bounds_max=[5.0, 10.0, 5.0]), max_scale_delta=0.05, max_translation=1.0
+    )
+    assert larger["status"] == "fail"
+    assert any(item["check"] == "surface_alignment" for item in larger["failures"])
+    assert smaller["status"] == "fail"
+    assert smaller["surface_max_deviation"] > 0.0
+    assert any(item["check"] == "surface_alignment" for item in smaller["failures"])
     assert contract.evaluate_reference_fit(reference, _reference_summary())["surface_max_deviation"] == 0.0
     with pytest.raises(ValueError):
         contract.evaluate_reference_fit(reference, _reference_summary(color=[None, 0.0, 0.0]))
@@ -583,6 +591,46 @@ def test_deep_hierarchy_and_unreadable_geometry_declare_unavailable(monkeypatch)
     _install(monkeypatch, runtime)
     state = _load("action_export_model_state.py").main()["data"]["model_state"]
     assert {"uv_coverage", "non_manifold", "materials"}.issubset(set(state["unavailable"]))
+
+
+def test_p1_regressions_for_modifier_bounds_and_non_geometry_nodes(monkeypatch):
+    # Unavailable bounds readback must stay unknown, not fail.
+    runtime = FakeRuntime(expose_bounds=False)
+    runtime.nodes.append(FakeNode("body", modifiers=[FakeModifier("Lathe", degrees=360.0)]))
+    _install(monkeypatch, runtime)
+    result = _load("action_verify_native_modifier.py").main(
+        node_name="body", modifier_class="Lathe", properties={"degrees": 360.0}
+    )
+    probe = result["data"]["probe"]
+    assert probe["status"] == "unknown"
+    assert probe["geometry_verified"] is None
+    assert "geometry" in probe["unverified_parameters"]
+
+    # Known non-geometry helpers must not mark mesh checks unavailable.
+    class Camera(FakeNode):
+        pass
+
+    class Light(FakeNode):
+        pass
+
+    class Dummy(FakeNode):
+        pass
+
+    class PointHelper(FakeNode):
+        pass
+
+    runtime = FakeRuntime(expose_manifold=True, edge_faces=[[1, 2]] * 12)
+    runtime.nodes.append(FakeNode("body"))
+    for class_type in (Camera, Light, Dummy, PointHelper):
+        helper = class_type(class_type.__name__.lower(), vertex_count=None)
+        helper.uv_channels = None
+        helper.material = None
+        runtime.nodes.append(helper)
+    _install(monkeypatch, runtime)
+    state = _load("action_export_model_state.py").main()["data"]["model_state"]
+    assert state["partial"] is False
+    assert state["unavailable"] == []
+    assert [entry["name"] for entry in state["meshes"]] == ["body"]
 
 
 def test_modeling_tools_yaml_exposes_verification_contracts():
