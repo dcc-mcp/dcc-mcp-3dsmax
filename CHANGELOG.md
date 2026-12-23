@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.22](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.21...v0.2.22) (2026-12-23)
+
+
+### Features
+
+* **modeling:** adopt shared model-state contract and fit verification ([#261](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/261)) ([6cff445](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/6cff445c38d93c9df79240e44789ccd39dd43fa6))
+
+
+### Documentation
+
+* **readme:** move Features ahead of Agent workflow and Installation ([#257](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/257)) ([d2752d6](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/d2752d613900608f3c3685f2450654040a79875c))
+
 ## [0.2.21](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.20...v0.2.21) (2026-12-12)
 
 
