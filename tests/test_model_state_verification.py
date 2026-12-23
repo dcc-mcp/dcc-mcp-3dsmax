@@ -509,10 +509,10 @@ def test_review_fixes_guard_partial_alignment_and_host_errors(monkeypatch):
 
     # Candidate bounds affect the surface deviation in both directions.
     larger = contract.evaluate_reference_fit(
-        reference, _reference_summary(bounds_max=[20.0, 10.0, 5.0]), max_scale_delta=0.05, max_translation=1.0
+        reference, _reference_summary(bounds_max=[12.0, 10.0, 5.0]), max_scale_delta=0.05, max_translation=1.0
     )
     smaller = contract.evaluate_reference_fit(
-        reference, _reference_summary(bounds_max=[5.0, 10.0, 5.0]), max_scale_delta=0.05, max_translation=1.0
+        reference, _reference_summary(bounds_max=[8.0, 10.0, 5.0]), max_scale_delta=0.05, max_translation=1.0
     )
     assert larger["status"] == "fail"
     assert any(item["check"] == "surface_alignment" for item in larger["failures"])
@@ -522,6 +522,16 @@ def test_review_fixes_guard_partial_alignment_and_host_errors(monkeypatch):
     assert contract.evaluate_reference_fit(reference, _reference_summary())["surface_max_deviation"] == 0.0
     with pytest.raises(ValueError):
         contract.evaluate_reference_fit(reference, _reference_summary(color=[None, 0.0, 0.0]))
+
+    # Bounds deviations are measured in transformed world units, not local units.
+    tiny = {"translation": [0.0, 0.0, 0.0], "rotation_degrees": [0.0, 0.0, 0.0], "scale": [0.01, 0.01, 0.01]}
+    fits = contract.evaluate_reference_fit(
+        dict(tiny, bounds_min=[0.0, 0.0, 0.0], bounds_max=[1.0, 1.0, 1.0]),
+        dict(tiny, bounds_min=[0.0, 0.0, 0.0], bounds_max=[2.0, 1.0, 1.0]),
+        position_tolerance=0.02,
+    )
+    assert fits["status"] == "pass"
+    assert fits["surface_max_deviation"] == pytest.approx(0.01, abs=1e-6)
 
     # Plan-only mode must not report failed captures.
     review = _load("action_plan_review_views.py")
@@ -631,6 +641,45 @@ def test_p1_regressions_for_modifier_bounds_and_non_geometry_nodes(monkeypatch):
     assert state["partial"] is False
     assert state["unavailable"] == []
     assert [entry["name"] for entry in state["meshes"]] == ["body"]
+
+
+def test_modifier_matching_uses_host_class_of(monkeypatch):
+    class MXSWrapperBase:
+        def __init__(self, **properties):
+            self._properties = dict(properties)
+
+        def __getattr__(self, name):
+            try:
+                return self._properties[name]
+            except KeyError as exc:
+                raise AttributeError(name) from exc
+
+    class MaxClass:
+        def __init__(self, name):
+            self.className = name
+
+        def __str__(self):
+            return self.className
+
+    class FakeClassOfRuntime(FakeRuntime):
+        def classOf(self, value):
+            return MaxClass(value._properties["max_class"])
+
+    runtime = FakeClassOfRuntime()
+    modifier = MXSWrapperBase(max_class="Lathe", degrees=360.0, segs=16)
+    runtime.nodes.append(FakeNode("body", modifiers=[modifier]))
+    _install(monkeypatch, runtime)
+
+    matched = _load("action_verify_native_modifier.py").main(
+        node_name="body", modifier_class="Lathe", properties={"degrees": 360.0, "segs": 16}
+    )
+    assert matched["data"]["probe"]["status"] == "pass"
+    assert matched["data"]["probe"]["readback_properties"] == {"degrees": 360.0, "segs": 16}
+
+    missing = _load("action_verify_native_modifier.py").main(
+        node_name="body", modifier_class="TurboSmooth", properties={"iterations": 2}
+    )
+    assert missing["data"]["probe"]["status"] == "unknown"
 
 
 def test_modeling_tools_yaml_exposes_verification_contracts():

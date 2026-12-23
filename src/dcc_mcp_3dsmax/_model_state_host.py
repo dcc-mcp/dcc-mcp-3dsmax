@@ -587,10 +587,17 @@ def verify_modifier_write(
         return build_accepted_modifier_probe(requested, {}, rejected_parameters or [], geometry_verified=None)
     modifiers = list(getattr(node, "modifiers", []) or [])
     expected_class = _host_modifier_class_name(runtime, modifier_class)
+    class_of = getattr(runtime, "classOf", None)
     modifier = None
     for entry in modifiers:
-        actual_class = type(entry).__name__.lower()
-        if actual_class == expected_class or actual_class == modifier_class.lower():
+        if callable(class_of):
+            try:
+                actual_class = str(class_of(entry)).lower()
+            except Exception:  # noqa: BLE001 - skip an entry the host cannot classify.
+                continue
+        else:
+            actual_class = type(entry).__name__.lower()
+        if actual_class in (expected_class, modifier_class.lower()):
             modifier = entry
             break
     if modifier is None:

@@ -596,29 +596,25 @@ def evaluate_reference_fit(
         aligned["reason"] = "candidate pose is outside the bounded alignment search"
         return aligned
 
-    ref_points = _sample_box(reference["bounds_min"], reference["bounds_max"], limits["grid"])
-    candidate_points = _sample_box(candidate["bounds_min"], candidate["bounds_max"], limits["grid"])
     ref_color = _triple(reference.get("color", [0.5, 0.5, 0.5]), "reference.color")
     candidate_color = _triple(candidate.get("color", ref_color), "candidate.color")
-    max_distance = 0.0
-    for point in ref_points:
-        expected = _apply_transform(point, reference["translation"], reference["rotation_degrees"], ref_scale)
-        actual = _apply_transform(point, candidate["translation"], candidate["rotation_degrees"], candidate_scale)
-        distance = math.sqrt(sum((expected[i] - actual[i]) ** 2 for i in range(3)))
-        max_distance = max(max_distance, distance)
-    for point in candidate_points:
-        expected = _apply_transform(point, reference["translation"], reference["rotation_degrees"], ref_scale)
-        actual = _apply_transform(point, candidate["translation"], candidate["rotation_degrees"], candidate_scale)
-        distance = math.sqrt(sum((expected[i] - actual[i]) ** 2 for i in range(3)))
-        max_distance = max(max_distance, distance)
-    # Bounds differences in either direction must affect the surface result.
-    for index in range(3):
-        ref_span = float(reference["bounds_max"][index]) - float(reference["bounds_min"][index])
-        cand_span = float(candidate["bounds_max"][index]) - float(candidate["bounds_min"][index])
-        cand_center = 0.5 * (float(candidate["bounds_max"][index]) + float(candidate["bounds_min"][index]))
-        ref_center = 0.5 * (float(reference["bounds_max"][index]) + float(reference["bounds_min"][index]))
-        deviation = max(abs(cand_span - ref_span) * 0.5, abs(cand_center - ref_center))
-        max_distance = max(max_distance, deviation)
+    def _transformed_points(payload: Mapping[str, Any], scale: Sequence[float]) -> List[List[float]]:
+        samples = _sample_box(payload["bounds_min"], payload["bounds_max"], limits["grid"])
+        samples.extend(
+            [
+                float(payload["bounds_min"][axis] if ((bit >> axis) & 1) == 0 else payload["bounds_max"][axis])
+                for axis in range(3)
+            ]
+            for bit in range(8)
+        )
+        return [_apply_transform(point, payload["translation"], payload["rotation_degrees"], scale) for point in samples]
+
+    ref_world = _transformed_points(reference, ref_scale)
+    candidate_world = _transformed_points(candidate, candidate_scale)
+    max_distance = max(
+        math.sqrt(sum((ref_world[i][axis] - candidate_world[i][axis]) ** 2 for axis in range(3)))
+        for i in range(len(ref_world))
+    )
     aligned["surface_max_deviation"] = round(max_distance, 6)
     aligned["color_delta"] = [round(candidate_color[i] - ref_color[i], 6) for i in range(3)]
     failures: List[Dict[str, Any]] = []
