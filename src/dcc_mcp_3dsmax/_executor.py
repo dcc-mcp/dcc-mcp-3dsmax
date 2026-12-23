@@ -47,6 +47,7 @@ def run_skill_script(script_path: str, params: Mapping[str, Any]) -> Dict[str, A
 
 def _run_skill_script_untracked(script_path: str, params: Dict[str, Any]) -> Dict[str, Any]:
     import importlib.util  # noqa: PLC0415
+    import inspect  # noqa: PLC0415
     import sys  # noqa: PLC0415
     import uuid  # noqa: PLC0415
 
@@ -74,7 +75,27 @@ def _run_skill_script_untracked(script_path: str, params: Dict[str, Any]) -> Dic
                     "success": False,
                     "message": "Skill script has no main() entry point: {}".format(script_path),
                 }
-            result = main(**params)
+            # Core >=0.22.6 injects request metadata (`_meta`) when invoking
+            # skill scripts. Only forward it when the handler can accept it.
+            call_params = params
+            if "_meta" in params:
+                try:
+                    signature = inspect.signature(main)
+                except (TypeError, ValueError):
+                    signature = None
+                if signature is not None:
+                    accepts_metadata = any(
+                        param.kind == inspect.Parameter.VAR_KEYWORD
+                        or (
+                            param.name == "_meta"
+                            and param.kind
+                            in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                        )
+                        for param in signature.parameters.values()
+                    )
+                    if not accepts_metadata:
+                        call_params = {key: value for key, value in params.items() if key != "_meta"}
+            result = main(**call_params)
         except Exception as exc:  # noqa: BLE001
             return skill_exception(exc)
         if not isinstance(result, dict):
