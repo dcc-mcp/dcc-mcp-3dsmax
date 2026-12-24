@@ -25,11 +25,14 @@ CLI's `read-install-instructions` next step points to.
 - The target `3dsmaxpy.exe` or embedded `Python\python.exe`. Do not substitute
   an arbitrary `python` on `PATH` for the embedded host interpreter; pass it
   explicitly with `--python` when discovery cannot select it.
-- `dcc-mcp-core>=0.22.2,<0.23.0` and `dcc-mcp-server>=0.22.2,<0.23.0`. The
-  lifecycle CLI installs these through the adapter dependency set, checks the
-  bounded Core and Server version in the target interpreter before mutation,
-  and reports `core_version_too_old` or `core_version_unsupported` before
-  touching the host when the floor is not satisfied.
+- `dcc-mcp-core>=0.22.2,<0.23.0` and `dcc-mcp-server>=0.22.2,<0.23.0` as the
+  packaged dependency range. The lifecycle CLI installs these through the
+  adapter dependency set. Separately, the CLI and generated startup hook check
+  the runtime compatibility range `>=0.22.2,<1.0.0` for Core and Server in the
+  target interpreter before mutation, reporting `core_version_too_old`,
+  `core_version_unsupported`, `server_version_too_old`, or
+  `server_version_unsupported` before touching the host when the range is not
+  satisfied.
 - Permission to write the user's 3ds Max `userStartupScripts` directory and
   the user receipt directory.
 
@@ -38,16 +41,17 @@ usable result requires a running host and a typed sidecar readiness probe.
 
 ## Supported versions
 
-| Adapter | dcc-mcp-core | 3ds Max | Embedded Python | Platforms |
-| --- | --- | --- | --- | --- |
-| `0.2.x` | `>=0.22.2,<0.23.0` | 2022 | 3.7 (Python 3.7 compatibility payload) | Windows |
-| `0.2.x` | `>=0.22.2,<0.23.0` | 2023-2026 | 3.9+ | Windows |
-| `0.2.x` | `>=0.22.2,<0.23.0` | 2017-2021 | Python 3 with `pymxs` | Windows (best effort; verify on the target host) |
+| Adapter | Packaged `dcc-mcp-core` | CLI/hook Core and Server compatibility | 3ds Max | Embedded Python | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| `0.2.x` | `>=0.22.2,<0.23.0` | `>=0.22.2,<1.0.0` | 2022 | 3.7 (Python 3.7 compatibility payload) | Windows |
+| `0.2.x` | `>=0.22.2,<0.23.0` | `>=0.22.2,<1.0.0` | 2023-2026 | 3.9+ | Windows |
+| `0.2.x` | `>=0.22.2,<0.23.0` | `>=0.22.2,<1.0.0` | 2017-2021 | Python 3 with `pymxs` | Windows (best effort; verify on the target host) |
 
-Unsupported host or Core versions fail preflight with exit `10` before changing
-packages, hooks, or receipts. `--dcc-path` selects the exact host version and
-its matching versioned `userStartupScripts` profile; `--python` selects the
-exact target interpreter recorded in the plan and receipt.
+Unsupported host or Core/Server runtime versions fail preflight with exit `10`
+before changing packages, hooks, or receipts. `--dcc-path` selects the exact
+host version and its matching versioned `userStartupScripts` profile;
+`--python` selects the exact target interpreter recorded in the plan and
+receipt.
 
 The repository tests lifecycle behavior without launching 3ds Max. A real
 host is still required for final readiness and scene-tool validation.
@@ -89,14 +93,21 @@ The standard exit codes are:
 | Code | Meaning |
 | ---: | --- |
 | 0 | Completed or planned successfully |
-| 10 | Preflight or ownership failure |
+| 10 | Preflight, ownership, or receipt failure |
 | 20 | Package acquisition failure |
 | 30 | Transactional install or uninstall failure |
 | 40 | Verification did not reach usable |
 | 50 | `requires_restart` — real loaded/locked artifact requires restart before retrying |
 
-Exit `50` is reserved for actual Windows lock and deferred-cleanup evidence; a
-closed host or an ordinary verification failure reports exit `40`.
+Exit `10` covers ambiguous receipt/hook ownership on every verb:
+`receipt_missing`, `receipt_invalid`, `receipt_ownership_invalid`, and
+`startup_hook_missing_or_modified`. Exit `30` covers a `partial` state
+encountered by `uninstall`; `install` and `upgrade` also return exit `10` for a
+`partial` state with an existing receipt. Exit `40` means `verify` could not
+reach `directly_usable=true`, including receipt and hook ownership failures
+observed during verification. Exit `50` is reserved for actual Windows lock
+and deferred-cleanup evidence; a closed host or an ordinary verification
+failure reports exit `40`.
 
 The CLI accepts `install`, `status`, `verify`, `uninstall`, and `upgrade`.
 Use `--startup-dir` only for a non-standard profile and `--receipt-path` only
@@ -222,11 +233,13 @@ startup.
 | Result | Diagnosis | Action |
 | --- | --- | --- |
 | Exit `10`, `host_not_found`, `python_not_found`, or `startup_dir_not_found` | Host, embedded interpreter, or versioned profile could not be resolved | Pass the exact `--dcc-path`, `--python`, and, for a custom profile, `--startup-dir`. Selected paths are recorded in the plan and receipt. |
-| Exit `10`, `core_version_too_old` or `core_version_unsupported` | Target interpreter does not satisfy `dcc-mcp-core>=0.22.2,<0.23.0` or the Server floor | Upgrade `dcc-mcp-3dsmax` in the selected target interpreter. Do not claim the host is usable until verification sees Core 0.22.2 or newer. |
+| Exit `10`, `core_version_too_old`, `core_version_unsupported`, `server_version_too_old`, or `server_version_unsupported` | Target interpreter does not satisfy the CLI/hook compatibility range `>=0.22.2,<1.0.0` for Core and Server | Upgrade `dcc-mcp-3dsmax` in the selected target interpreter. Do not claim the host is usable until verification sees Core and Server 0.22.2 or newer. |
 | Exit `10`, `package_ownership_locked` | Another lifecycle operation holds the package mutex | Wait for it to finish, then rerun `status --json` and the same command. |
 | Exit `20`, package acquisition failure | Pinned adapter wheel could not be verified or acquired | Re-acquire only from the official source and rerun the plan. |
 | Exit `30`, `package_rollback_incomplete` or `transaction_rollback_incomplete` | Previous package provenance, dependency set, hook, or receipt could not be verified after recovery | Stop further lifecycle mutations and preserve the one-object JSON report. Transaction rollback attempts both file restoration and package reconciliation; matching bytes alone do not prove independent ownership. Repair the selected interpreter from a trusted exact artifact or environment lock, then run `status --json` and `verify --json`. |
-| Exit `40`, `receipt_missing`, `receipt_invalid`, or `startup_hook_missing_or_modified` | Ambiguous or tampered ownership | Do not delete files manually. Run `status --json`, preserve the report, and use a receipted repair. Uninstall fails closed when ownership is ambiguous. |
+| Exit `10`, `receipt_missing`, `receipt_invalid`, `receipt_ownership_invalid`, or `startup_hook_missing_or_modified` | Ambiguous or tampered ownership during preflight or receipt checks | Do not delete files manually. Run `status --json`, preserve the report, and use a receipted repair. Uninstall fails closed when ownership is ambiguous. |
+| Exit `30`, `receipt_missing`, `receipt_invalid`, or `startup_hook_missing_or_modified` | `uninstall` encountered a `partial` installation state | Do not delete files manually. Run `status --json` and preserve the report, then repair with `install --yes` before retrying uninstall. |
+| Exit `40`, `receipt_missing`, `receipt_invalid`, or `startup_hook_missing_or_modified` | `verify` found ambiguous or tampered ownership | Do not delete files manually. Run `status --json`, preserve the report, and use a receipted repair before verifying again. |
 | Exit `40`, `bootstrap_error`, `bootstrap_log_unavailable`, or readiness failure | Startup hook failed or sidecar probe did not become usable | Inspect the bounded bootstrap-error directory named in the receipt and the gateway/sidecar diagnostics. Confirm the host is open and the startup hook ran. |
 | Exit `50`, `windows_file_lock` | A loaded native file prevents safe replacement or removal | Close every 3ds Max process using the payload, restart 3ds Max if the report requests it, and run the emitted verify command. Do not delete loaded native files or the receipt by hand. |
 
@@ -243,8 +256,10 @@ dccmcp doctor
 dccmcp list
 ```
 
-Catalog `instructions_url` for this runbook (pinned to the `0.2.22` release
-commit):
+The currently published `0.2.22` catalog `instructions_url` points at the
+`0.2.22` release commit below; that published file still contains the pre-SOP
+runbook. The catalog URL is updated by the catalog release process after this
+runbook is merged and released:
 
 ```text
 https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/c42d5678af3ec54689b5c6d32c33b31498d5425f/install.md

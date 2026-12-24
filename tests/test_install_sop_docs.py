@@ -87,6 +87,45 @@ def test_install_md_declares_catalog_instructions_url():
     urls = re.findall(r"https://raw\.githubusercontent\.com/dcc-mcp/dcc-mcp-3dsmax/[0-9a-f]{40}/install\.md", text)
     assert len(urls) == 1
     assert urls[0].startswith("https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/")
+    assert "currently published" in text
+    assert "catalog release process" in text
+
+
+def test_install_md_distinguishes_packaged_deps_and_cli_compatibility_range():
+    text = _runbook()
+    cli = (ROOT / "src" / "dcc_mcp_3dsmax" / "install_cli.py").read_text(encoding="utf-8")
+    constants = {
+        name: re.search(r'^%s = "([^"]+)"$' % name, cli, re.MULTILINE).group(1)
+        for name in ("MIN_CORE_VERSION", "MAX_CORE_VERSION", "MIN_SERVER_VERSION", "MAX_SERVER_VERSION")
+    }
+    assert len(set(constants.values())) == 2
+    floor, ceiling = constants["MIN_CORE_VERSION"], constants["MAX_CORE_VERSION"]
+    assert constants["MIN_SERVER_VERSION"] == floor
+    assert constants["MAX_SERVER_VERSION"] == ceiling
+    packaged = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    core_dep = next(raw for raw in packaged if raw.startswith("dcc-mcp-core"))
+    server_dep = next(raw for raw in packaged if raw.startswith("dcc-mcp-server"))
+    assert core_dep in text
+    assert server_dep in text
+    assert "packaged dependency range" in text
+    assert "runtime compatibility range `>=%s,<%s`" % (floor, ceiling) in text
+    assert "core_version_unsupported" in text
+    assert "server_version_unsupported" in text
+
+
+def test_install_md_documents_ownership_exit_codes_per_command():
+    text = _runbook()
+    ownership_reasons = (
+        "receipt_missing",
+        "receipt_invalid",
+        "receipt_ownership_invalid",
+        "startup_hook_missing_or_modified",
+    )
+    for reason in ownership_reasons:
+        assert reason in text
+    assert "`uninstall` encountered a `partial` installation state" in text
+    assert "`verify` found ambiguous or tampered ownership" in text
+    assert "Exit `10` covers ambiguous receipt/hook ownership on every verb" in text
 
 
 def test_readme_cross_references_both_install_paths():
