@@ -35,7 +35,7 @@ jobs:
         run: python -m pytest
 
       - name: Install SOP lifecycle smoke
-        run: python -m pytest tests/test_install_sop_cli.py
+        run: python -m pytest tests/test_install_sop_cli.py tests/test_install_sop_docs.py
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.11'
@@ -83,7 +83,7 @@ jobs:
           python -m pip show dcc-mcp-core
 
       - name: Install SOP contract against newest Core
-        run: python -m pytest tests/test_install_sop_cli.py tests/test_feedback_dispatch.py
+        run: python -m pytest tests/test_install_sop_cli.py tests/test_install_sop_docs.py tests/test_feedback_dispatch.py
 
   build:
     runs-on: ubuntu-latest
