@@ -124,6 +124,7 @@ def test_install_md_documents_ownership_exit_codes_per_command():
     for reason in ownership_reasons:
         assert reason in text
     assert "`uninstall` encountered a `partial` installation state" in text
+    assert "| Exit `30`, `startup_hook_missing_or_modified` |" in text
     assert "`verify` found ambiguous or tampered ownership" in text
     assert "Exit `10` covers ambiguous receipt/hook ownership on every verb" in text
 
