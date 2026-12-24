@@ -85,8 +85,10 @@ executable `next_steps[]` without installing a package, hook, or receipt.
 Inspect `dcc_type`, `host`, `python`, `adapter_version`, `core_version`,
 `install_state`, `steps[]`, `receipt_path`, `verify`, and every
 `next_steps[]` entry before executing. `status` and `verify` are read-only;
-`install`, `upgrade`, and `uninstall` plan by default and mutate only with
-`--yes`. `--json` never opens an interactive prompt.
+`--dry-run` requests a plan, while `--yes` authorizes mutation. Without either
+flag, `install`, `upgrade`, and `uninstall` (when a valid receipt exists)
+return exit `10` with `confirmation_required`. `--json` never opens an
+interactive prompt.
 
 The standard exit codes are:
 
@@ -96,18 +98,20 @@ The standard exit codes are:
 | 10 | Preflight, ownership, or receipt failure |
 | 20 | Package acquisition failure |
 | 30 | Transactional install or uninstall failure |
-| 40 | Verification did not reach usable |
-| 50 | `requires_restart` — real loaded/locked artifact requires restart before retrying |
+| 40 | Standalone `verify` did not reach usable |
+| 50 | `requires_restart` — post-commit verification was deferred, or a loaded/locked artifact requires restart before retrying |
 
 Exit `10` covers ambiguous receipt/hook ownership on every verb:
 `receipt_missing`, `receipt_invalid`, `receipt_ownership_invalid`, and
 `startup_hook_missing_or_modified`. Exit `30` covers a `partial` state
 encountered by `uninstall`; `install` and `upgrade` also return exit `10` for a
-`partial` state with an existing receipt. Exit `40` means `verify` could not
-reach `directly_usable=true`, including receipt and hook ownership failures
-observed during verification. Exit `50` is reserved for actual Windows lock
-and deferred-cleanup evidence; a closed host or an ordinary verification
-failure reports exit `40`.
+`partial` state with an existing receipt. Exit `40` means standalone `verify`
+could not reach `directly_usable=true`, including receipt and hook ownership
+failures observed during verification. After `install --yes` or `upgrade --yes`
+commits, any unsuccessful verification (including a closed host or a `missing`
+probe) returns `requires_restart` and exit `50` without requiring Windows file
+lock evidence; exit `50` also covers actual Windows lock and deferred-cleanup
+evidence reported by other verbs.
 
 The CLI accepts `install`, `status`, `verify`, `uninstall`, and `upgrade`.
 Use `--startup-dir` only for a non-standard profile and `--receipt-path` only
@@ -220,9 +224,12 @@ dcc-mcp-3dsmax uninstall --json --yes --dcc-path "C:\Program Files\Autodesk\3ds 
 
 Uninstall verifies the recorded path and digest, restores any startup hook
 that existed before the first receipted install, removes the target package,
-and consumes the receipt. It is idempotent when both the receipt and owned hook
-are absent. It refuses to delete an unreceipted or modified hook. Running
-uninstall again after successful removal reports the already-absent state.
+and consumes the receipt. It is idempotent and reports the already-absent state
+only when both the receipt and the startup hook are absent. If a previous hook
+was restored and the receipt was consumed, a subsequent uninstall returns exit
+`10` with `receipt_missing` because the restored hook is unreceipted; do not
+delete that hook to satisfy a repeated-uninstall check. Uninstall refuses to
+delete an unreceipted or modified hook.
 
 Use the MZP dialog's Uninstall action for MZP-owned payloads. Its existing
 out-of-tree uninstall marker completes locked cleanup on the next 3ds Max
@@ -238,9 +245,10 @@ startup.
 | Exit `20`, package acquisition failure | Pinned adapter wheel could not be verified or acquired | Re-acquire only from the official source and rerun the plan. |
 | Exit `30`, `package_rollback_incomplete` or `transaction_rollback_incomplete` | Previous package provenance, dependency set, hook, or receipt could not be verified after recovery | Stop further lifecycle mutations and preserve the one-object JSON report. Transaction rollback attempts both file restoration and package reconciliation; matching bytes alone do not prove independent ownership. Repair the selected interpreter from a trusted exact artifact or environment lock, then run `status --json` and `verify --json`. |
 | Exit `10`, `receipt_missing`, `receipt_invalid`, `receipt_ownership_invalid`, or `startup_hook_missing_or_modified` | Ambiguous or tampered ownership during preflight or receipt checks | Do not delete files manually. Run `status --json`, preserve the report, and use a receipted repair. Uninstall fails closed when ownership is ambiguous. |
-| Exit `30`, `receipt_missing`, `receipt_invalid`, or `startup_hook_missing_or_modified` | `uninstall` encountered a `partial` installation state | Do not delete files manually. Run `status --json` and preserve the report, then repair with `install --yes` before retrying uninstall. |
+| Exit `30`, `receipt_missing`, `receipt_invalid`, `receipt_ownership_invalid`, or `startup_hook_missing_or_modified` | `uninstall` encountered a `partial` installation state | Do not delete files manually. Run `status --json` and preserve the report, then repair with `install --yes` before retrying uninstall. |
 | Exit `40`, `receipt_missing`, `receipt_invalid`, or `startup_hook_missing_or_modified` | `verify` found ambiguous or tampered ownership | Do not delete files manually. Run `status --json`, preserve the report, and use a receipted repair before verifying again. |
 | Exit `40`, `bootstrap_error`, `bootstrap_log_unavailable`, or readiness failure | Startup hook failed or sidecar probe did not become usable | Inspect the bounded bootstrap-error directory named in the receipt and the gateway/sidecar diagnostics. Confirm the host is open and the startup hook ran. |
+| Exit `50`, `requires_restart` | Post-commit verification after `install --yes` or `upgrade --yes` did not reach `directly_usable=true` (for example, the host is closed or the sidecar probe is `missing`), with no file lock required | Start or restart 3ds Max so the startup hook runs, then run the emitted `verify` command. |
 | Exit `50`, `windows_file_lock` | A loaded native file prevents safe replacement or removal | Close every 3ds Max process using the payload, restart 3ds Max if the report requests it, and run the emitted verify command. Do not delete loaded native files or the receipt by hand. |
 
 Bootstrap diagnostics are written by `capture_bootstrap_errors` in the bounded

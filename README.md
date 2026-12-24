@@ -234,8 +234,9 @@ registers an instance. The drag-and-drop MZP release artifact remains available
 for this 3ds Max host installation path; it is a host-side supplement, not the
 standard CLI workflow and not a replacement for `dccmcp verify`. Its control
 script, versioned payload layout, startup hook, and deferred cleanup are
-documented in the [MZP runbook](packaging/README.txt). Follow the plan's
-`next_steps` and [`install.md`](install.md), which cross-references both the
+documented in the
+[MZP runbook](https://github.com/dcc-mcp/dcc-mcp-3dsmax/blob/main/packaging/README.txt).
+Follow the plan's `next_steps` and [`install.md`](install.md), which cross-references both the
 MZP and CLI ownership domains, for the host-side startup hook, ownership
 boundaries, and upgrade rules.
 

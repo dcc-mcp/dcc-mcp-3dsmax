@@ -128,10 +128,21 @@ def test_install_md_documents_ownership_exit_codes_per_command():
     assert "Exit `10` covers ambiguous receipt/hook ownership on every verb" in text
 
 
+def test_install_md_documents_plan_confirmation_and_post_commit_readiness():
+    text = _runbook()
+    assert "`--dry-run` requests a plan, while `--yes` authorizes mutation" in text
+    assert "`confirmation_required`" in text
+    assert "Exit `40` means standalone `verify`" in text
+    assert "returns `requires_restart` and exit `50` without requiring Windows file" in text
+    assert "| Exit `50`, `requires_restart` |" in text
+    assert "only when both the receipt and the startup hook are absent" in text
+    assert "exit `10` with `receipt_missing` because the restored hook is unreceipted" in " ".join(text.split())
+
+
 def test_readme_cross_references_both_install_paths():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "[`install.md`](install.md)" in text
-    assert "[MZP runbook](packaging/README.txt)" in text
+    assert "[MZP runbook](https://github.com/dcc-mcp/dcc-mcp-3dsmax/blob/main/packaging/README.txt)" in text
 
 
 def test_ci_runs_install_sop_and_py37_compatibility_gate():
