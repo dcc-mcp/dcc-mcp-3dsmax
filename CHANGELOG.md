@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.23](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.22...v0.2.23) (2026-12-26)
+
+
+### Documentation
+
+* **install:** adopt agent-first Install SOP v1 runbook contract ([f0eee7a](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/f0eee7a986a981db5b71418dcb1d71abc6461811))
+* **install:** adopt agent-first Install SOP v1 runbook contract ([3080d41](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/3080d41bba581ea1bd0238546aec4fce4ae9a41c))
+* **install:** align version ranges, exit codes, and catalog URL note ([7dc87b1](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/7dc87b1c2cd61ba80c4be4f274338a54085cad3f))
+* **install:** clarify plan flags, exit 50 semantics, and MZP link ([9469530](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/946953074b60dd53db535bed2c7fae09116b0c31))
+* **install:** scope uninstall exit 30 to hook ownership failures ([2c6484b](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/2c6484b006c753d1b4bc35e34d95cd2ee738889d))
+* refresh the generated DCC Buddy host matrix pointer ([#264](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/264)) ([d37fa61](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/d37fa610292ecd80fd6984b270c91ab336841f41))
+
 ## [0.2.22](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.21...v0.2.22) (2026-12-23)
 
 
