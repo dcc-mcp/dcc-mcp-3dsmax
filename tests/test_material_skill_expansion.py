@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import types
+from contextlib import nullcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
@@ -145,6 +146,31 @@ def _install_fake_pymxs(monkeypatch):
     runtime = _FakeRuntime()
     monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
     return runtime
+
+
+def test_face_assignment_requires_complete_matching_indices(monkeypatch):
+    rt = _install_fake_pymxs(monkeypatch)
+    node = types.SimpleNamespace(name="Target", material=None)
+    rt.objects = [node]
+    rt.snapshotAsMesh = lambda obj: types.SimpleNamespace(numFaces=3)
+    rt.getFaceMatID = lambda mesh, index: [2, 1, 2][index - 1]
+    rt.StandardMaterial = types.SimpleNamespace
+    rt.color = lambda r, g, b: types.SimpleNamespace(r=r, g=g, b=b)
+    rt.MultiMaterial = lambda numsubs: types.SimpleNamespace(materialList=[None] * numsubs, materialIDList=[1, 2])
+    monkeypatch.setattr(sys.modules["pymxs"], "undo", lambda *_: nullcontext(), raising=False)
+    read = _load_action("action_list_node_material_assignments.py")._face_ids
+    apply = _load_action("action_apply_material.py")._apply_slots
+    assert not read(rt, node, 1)["complete"]
+    ids = read(rt, node, 3)
+    assert ids["counts"] == {"1": 1, "2": 2}
+    slots = [
+        {"name": key, "diffuse": [10, 50, 200], "indices_sha256": ids["indices_sha256"][key]} for key in ("1", "2")
+    ]
+    assert not apply(rt, "Paint", ["Target"], slots[::-1])["success"]
+    assert node.material is None
+    assert apply(rt, "Paint", ["Target"], slots)["success"]
+    assert node.material.materialList[1].name == "2"
+    assert not apply(rt, "Paint", ["Target"], slots)["success"]
 
 
 def test_material_read_tools_report_materials_assignments_and_maps(monkeypatch):
