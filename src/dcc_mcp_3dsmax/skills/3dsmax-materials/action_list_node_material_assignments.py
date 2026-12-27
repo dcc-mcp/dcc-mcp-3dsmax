@@ -12,8 +12,11 @@ from dcc_mcp_3dsmax.api import get_runtime, with_max
 
 def _face_ids(rt, node, limit):
     """Read IDs from an evaluated copy. Never collapse or convert the live object."""
+    mesh = None
     try:
         mesh = rt.snapshotAsMesh(node)
+        if mesh is None:
+            return {"complete": False, "error": "snapshotAsMesh returned no mesh"}
         total = int(mesh.numFaces)
         counts = {}
         groups = {}
@@ -30,6 +33,14 @@ def _face_ids(rt, node, limit):
         }
     except Exception as exc:
         return {"complete": False, "error": str(exc)}
+    finally:
+        if mesh is not None:
+            delete = getattr(rt, "delete", None)
+            if callable(delete):
+                try:
+                    delete(mesh)
+                except Exception:  # noqa: BLE001 - best-effort TriMesh release.
+                    pass
 
 
 @with_max
@@ -42,8 +53,8 @@ def main(
     """List material assignments for explicit targets, selection, or the whole scene."""
     if type(face_limit) is not int or not 0 <= face_limit <= 100000:
         return material_error("face_limit must be between 0 and 100000")
-    if face_limit and not (node_names or handles):
-        return material_error("Face ID inspection needs an explicit target")
+    if face_limit and (use_selection or not (node_names or handles)):
+        return material_error("Face ID inspection needs an explicit target without use_selection")
     rt = get_runtime()
     if not node_names and not handles and not use_selection:
         nodes = iter_scene_nodes(rt)
