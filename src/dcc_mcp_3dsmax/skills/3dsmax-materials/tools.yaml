@@ -89,6 +89,19 @@ tools:
       required: [material_name]
       additionalProperties: false
       properties:
+        face_slots:
+          type: array
+          description: Create a new Multi/Sub material on one unassigned node. Slots follow 1-based IDs from list_node_material_assignments. Require complete face signatures.
+          minItems: 1
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, diffuse, indices_sha256]
+            properties:
+              name: {type: string, minLength: 1}
+              diffuse: {type: array, minItems: 3, maxItems: 3, items: {type: integer, minimum: 0, maximum: 255}}
+              indices_sha256: {type: string, pattern: "^[a-f0-9]{64}$"}
         material_name:
           type: string
           minLength: 1
@@ -183,6 +196,12 @@ tools:
       type: object
       additionalProperties: false
       properties:
+        face_limit:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          default: 0
+          description: Inspect evaluated face material IDs on one explicit node up to this many faces.
         node_names: {type: array, items: {type: string, minLength: 1}}
         handles: {type: array, items: {type: integer}}
         use_selection: {type: boolean, default: false}
