@@ -15,6 +15,7 @@ metadata:
     search-hint: "3ds Max mesh cleanup topology normals smoothing groups modifiers triangulate attach detach proxy subdivision add remove modifier stack collapse make unique modifier properties viewport render enable boolean union intersection subtraction cut operand extract editable poly component vertex edge face create mesh inspect mesh edit vertices mesh edit pick component weld align"
     tags: "3dsmax, mesh, topology, cleanup, normals, smoothing, modifiers, modifier_stack, boolean, editable_poly, components"
     tools: tools.yaml
+    recipes: references/RECIPES.yaml
     intent: "Inspect and mutate 3ds Max mesh topology, cleanup, smoothing groups, modifiers, and normals."
     search_aliases: ["mesh_operations", "mesh-ops", "boolean"]
     recall_context:
@@ -175,3 +176,15 @@ bare success.
 For the component tools that rule is per component, not per call: one vertex the
 host refused fails the whole batch and names the vertex, rather than being
 swallowed so the rest can report success.
+
+## Modeling recipes
+
+The sibling `references/RECIPES.yaml` publishes structured 3ds Max mesh
+operation plans through Core's `recipes__list`, `recipes__get`,
+`recipes__search`, `recipes__validate`, and `recipes__apply` tools. Every step
+routes strictly to a concrete tool published in `tools.yaml` with inputs
+aligned to that tool's schema. Core returns the plan verbatim without
+substituting `${param}` placeholders or applying defaults, so callers
+materialize each placeholder from the validated inputs (falling back to the
+schema `default`) before dispatching the step and checking the observed
+envelope against `output_contract`.

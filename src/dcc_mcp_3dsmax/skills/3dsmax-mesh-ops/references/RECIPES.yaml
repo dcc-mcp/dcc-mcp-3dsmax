@@ -1,0 +1,791 @@
+# 3ds Max modeling recipe pack for 3dsmax-mesh-ops.
+#
+# Every recipe routes only to concrete tools published in the sibling
+# tools.yaml and keeps inputs_schema aligned with those tool contracts.
+# Placeholders are quoted ("${param}") so YAML preserves them verbatim for
+# callers to materialize from validated inputs (falling back to schema defaults).
+
+pack:
+  name: 3dsmax-mesh-ops
+  version: "1.0.0"
+  dcc: 3dsmax
+  output_contract_format: draft-2020-12
+
+recipes:
+  - name: triangulate_mesh
+    dcc: 3dsmax
+    description: Triangulate explicit mesh targets using a reversible modifier where available.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_names
+      properties:
+        node_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+    steps:
+      - tool: 3dsmax_mesh_ops__triangulate_meshes
+        arguments:
+          node_names: "${node_names}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [nodes]
+          properties:
+            nodes:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node, vertex_count, edge_count, face_count]
+                properties:
+                  node:
+                    type: object
+                    required: [node_name]
+                    properties:
+                      node_name:
+                        type: string
+                        minLength: 1
+                  vertex_count:
+                    type: integer
+                    minimum: 0
+                  edge_count:
+                    type: integer
+                    minimum: 0
+                  face_count:
+                    type: integer
+                    minimum: 0
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: cleanup_mesh
+    dcc: 3dsmax
+    description: Run focused cleanup checks and optional vertex welding on explicit mesh targets.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_names
+      properties:
+        node_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+        weld_threshold:
+          type: number
+          minimum: 0
+          default: 0.0
+    steps:
+      - tool: 3dsmax_mesh_ops__cleanup_meshes
+        arguments:
+          node_names: "${node_names}"
+          weld_threshold: "${weld_threshold}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [nodes]
+          properties:
+            nodes:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node, vertex_count, edge_count, face_count]
+                properties:
+                  node:
+                    type: object
+                    required: [node_name]
+                    properties:
+                      node_name:
+                        type: string
+                        minLength: 1
+                  vertex_count:
+                    type: integer
+                    minimum: 0
+                  edge_count:
+                    type: integer
+                    minimum: 0
+                  face_count:
+                    type: integer
+                    minimum: 0
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: combine_meshes
+    dcc: 3dsmax
+    description: Attach one or more source meshes into one explicit target mesh.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - target_name
+        - source_names
+      properties:
+        target_name:
+          type: string
+          minLength: 1
+        source_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+    steps:
+      - tool: 3dsmax_mesh_ops__attach_meshes
+        arguments:
+          target_name: "${target_name}"
+          source_names: "${source_names}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [target, sources]
+          properties:
+            target:
+              type: object
+              required: [node, vertex_count, edge_count, face_count]
+              properties:
+                node:
+                  type: object
+                  required: [node_name]
+                  properties:
+                    node_name:
+                      type: string
+                      minLength: 1
+                vertex_count:
+                  type: integer
+                  minimum: 0
+                edge_count:
+                  type: integer
+                  minimum: 0
+                face_count:
+                  type: integer
+                  minimum: 0
+            sources:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node]
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: boolean_op
+    dcc: 3dsmax
+    description: Create a native Boolean or ProBoolean solid from a base mesh and one or more operands with verified readback.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - base_node
+        - operands
+        - operation
+      properties:
+        base_node:
+          type: string
+          minLength: 1
+          maxLength: 255
+        operands:
+          type: array
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 255
+        operation:
+          type: string
+          enum: [union, intersection, subtraction, cut]
+    steps:
+      - tool: 3dsmax_mesh_ops__boolean_operation
+        arguments:
+          action: create
+          base_node: "${base_node}"
+          operands: "${operands}"
+          operation: "${operation}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [node, boolean_class, operation, operands, operand_count]
+          properties:
+            node:
+              type: object
+              required: [node_name]
+              properties:
+                node_name:
+                  type: string
+                  minLength: 1
+            boolean_class:
+              type: string
+              minLength: 1
+            operation:
+              type: string
+              enum: [union, intersection, subtraction, cut]
+            operands:
+              type: array
+              minItems: 2
+              items:
+                type: object
+                required: [node_name]
+            operand_count:
+              type: integer
+              minimum: 2
+
+  - name: get_poly_count
+    dcc: 3dsmax
+    description: Read vertex, edge, and face counts for explicit mesh targets without mutating the scene.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_names
+      properties:
+        node_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+    steps:
+      - tool: 3dsmax_mesh_ops__get_mesh_topology
+        arguments:
+          node_names: "${node_names}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [nodes, count]
+          properties:
+            nodes:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node, vertex_count, edge_count, face_count]
+                properties:
+                  node:
+                    type: object
+                    required: [node_name]
+                    properties:
+                      node_name:
+                        type: string
+                        minLength: 1
+                  vertex_count:
+                    type: integer
+                    minimum: 0
+                  edge_count:
+                    type: integer
+                    minimum: 0
+                  face_count:
+                    type: integer
+                    minimum: 0
+            count:
+              type: integer
+              minimum: 1
+
+  - name: apply_subdivision
+    dcc: 3dsmax
+    description: Add a TurboSmooth or MeshSmooth subdivision modifier to explicit mesh targets.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_names
+      properties:
+        node_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+        iterations:
+          type: integer
+          minimum: 0
+          maximum: 6
+          default: 1
+    steps:
+      - tool: 3dsmax_mesh_ops__apply_subdivision
+        arguments:
+          node_names: "${node_names}"
+          iterations: "${iterations}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [nodes]
+          properties:
+            nodes:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node, vertex_count, edge_count, face_count]
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: create_proxy_meshes
+    dcc: 3dsmax
+    description: Duplicate explicit meshes and attach a proxy reduction modifier where available.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_names
+      properties:
+        node_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+        reduction_percent:
+          type: number
+          minimum: 1
+          maximum: 100
+          default: 50
+        name_suffix:
+          type: string
+          minLength: 1
+          default: _proxy
+    steps:
+      - tool: 3dsmax_mesh_ops__create_proxy_meshes
+        arguments:
+          node_names: "${node_names}"
+          reduction_percent: "${reduction_percent}"
+          name_suffix: "${name_suffix}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [proxies, count]
+          properties:
+            proxies:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node, vertex_count, edge_count, face_count]
+            count:
+              type: integer
+              minimum: 1
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: detach_selected_faces
+    dcc: 3dsmax
+    description: Detach explicit 1-based face indices from a mesh node into a separate node.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_name
+        - face_indices
+      properties:
+        node_name:
+          type: string
+          minLength: 1
+        face_indices:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 1
+        detach_name:
+          type: string
+          minLength: 1
+          default: DetachedMesh
+    steps:
+      - tool: 3dsmax_mesh_ops__detach_selected_faces
+        arguments:
+          node_name: "${node_name}"
+          face_indices: "${face_indices}"
+          detach_name: "${detach_name}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [source, detached]
+          properties:
+            source:
+              type: object
+              required: [node, vertex_count, edge_count, face_count]
+            detached:
+              type: object
+              required: [node, vertex_count, edge_count, face_count]
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: set_explicit_normals
+    dcc: 3dsmax
+    description: Apply an explicit normal vector to explicit mesh targets.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_names
+        - normal
+      properties:
+        node_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+        normal:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items:
+            type: number
+    steps:
+      - tool: 3dsmax_mesh_ops__set_explicit_normals
+        arguments:
+          node_names: "${node_names}"
+          normal: "${normal}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [nodes]
+          properties:
+            nodes:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node, vertex_count, edge_count, face_count]
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: clear_explicit_normals
+    dcc: 3dsmax
+    description: Clear explicit normal overrides from explicit mesh targets.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_names
+      properties:
+        node_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+    steps:
+      - tool: 3dsmax_mesh_ops__clear_explicit_normals
+        arguments:
+          node_names: "${node_names}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [nodes]
+          properties:
+            nodes:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node, vertex_count, edge_count, face_count]
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: assign_smoothing_group
+    dcc: 3dsmax
+    description: Assign a smoothing group index (1-32) across explicit mesh targets.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - node_names
+        - smoothing_group
+      properties:
+        node_names:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+        smoothing_group:
+          type: integer
+          minimum: 1
+          maximum: 32
+    steps:
+      - tool: 3dsmax_mesh_ops__assign_smoothing_group
+        arguments:
+          node_names: "${node_names}"
+          smoothing_group: "${smoothing_group}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [nodes]
+          properties:
+            nodes:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [node, face_count, groups]
+                properties:
+                  node:
+                    type: object
+                    required: [node_name]
+                  face_count:
+                    type: integer
+                    minimum: 0
+                  groups:
+                    type: object
+            warnings:
+              type: array
+              items:
+                type: string
+
+  - name: create_mesh
+    dcc: 3dsmax
+    description: Build an Editable Poly node from explicit world-space vertices and 1-based ordered faces with per-vertex readback.
+    toolset_profiles: [mesh-ops]
+    inputs_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - vertices
+        - faces
+      properties:
+        vertices:
+          type: array
+          minItems: 3
+          maxItems: 10000
+          items:
+            type: array
+            minItems: 3
+            maxItems: 3
+            items:
+              type: number
+        faces:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          items:
+            type: array
+            minItems: 3
+            maxItems: 64
+            items:
+              type: integer
+              minimum: 1
+    steps:
+      - tool: 3dsmax_mesh_ops__create_mesh
+        arguments:
+          vertices: "${vertices}"
+          faces: "${faces}"
+    output_contract:
+      type: object
+      required: [success, status, message, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          required: [node, vertex_count, edge_count, face_count, requested_face_count, triangulated_faces]
+          properties:
+            node:
+              type: object
+              required: [node_name]
+              properties:
+                node_name:
+                  type: string
+                  minLength: 1
+            vertex_count:
+              type: integer
+              minimum: 3
+            edge_count:
+              type: integer
+              minimum: 0
+            face_count:
+              type: integer
+              minimum: 1
+            requested_face_count:
+              type: integer
+              minimum: 1
+            triangulated_faces:
+              type: array
+            warnings:
+              type: array
+              items:
+                type: string
