@@ -12,6 +12,7 @@ SUPPORTED_IMPORT_FORMATS = {
     ".fbx": "fbx",
     ".obj": "obj",
     ".3ds": "3ds",
+    ".abc": "abc",
 }
 SUPPORTED_EXPORT_FORMATS = {
     ".fbx": "fbx",
