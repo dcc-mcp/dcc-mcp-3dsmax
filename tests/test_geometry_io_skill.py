@@ -162,6 +162,21 @@ def test_export_fbx_validates_overwrite_and_returns_counts(monkeypatch, tmp_path
     assert ("ASCII", True) in runtime.export_params
 
 
+def test_alembic_import_dispatches_by_extension_without_fbx_timeline(monkeypatch, tmp_path):
+    runtime = _install_fake_pymxs(monkeypatch)
+    source = tmp_path / "take.abc"
+    source.write_bytes(b"fixture")
+    action = _load_action("action_import_geometry.py")
+    assert not action.main(str(source), format="fbx")["success"]
+    assert not runtime.import_calls
+    result = action.main(str(source), format="abc")
+    assert result["success"] and result["data"]["format"] == "abc"
+    assert result["data"]["created_count"] == 1
+    assert runtime.import_calls == [{"file_path": str(source), "args": ("#noPrompt",), "kwargs": {}}]
+    assert not runtime.timeline_calls
+    assert not runtime.import_params
+
+
 def test_generic_import_and_obj_export_run_through_adapter_executor(monkeypatch, tmp_path):
     runtime = _install_fake_pymxs(monkeypatch)
     obj_input = tmp_path / "prop.obj"

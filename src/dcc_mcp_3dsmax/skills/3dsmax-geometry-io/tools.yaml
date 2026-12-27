@@ -18,7 +18,7 @@ tools:
           description: Existing geometry file path to validate.
         expected_format:
           type: string
-          enum: [fbx, obj, "3ds"]
+          enum: [fbx, obj, "3ds", abc]
           description: Optional format that must match the file extension.
     output_schema:
       type: object
@@ -137,7 +137,9 @@ tools:
       Import a supported geometry file using the format inferred from the file
       extension, with FBX options applied for FBX inputs. FBX imports align the
       scene timeline with the file's own frame rate and animation range first,
-      and report the source and scene timelines in the result.
+      and report the source and scene timelines in the result. Alembic (.abc)
+      uses the native importer and its current settings. Set the scene frame
+      rate explicitly before importing a cache.
     source_file: action_import_geometry.py
     execution: sync
     affinity: main
@@ -153,7 +155,7 @@ tools:
           description: Existing geometry file path to import.
         format:
           type: string
-          enum: [fbx, obj, "3ds"]
+          enum: [fbx, obj, "3ds", abc]
           description: Optional format that must match the file extension.
         mode:
           type: string
