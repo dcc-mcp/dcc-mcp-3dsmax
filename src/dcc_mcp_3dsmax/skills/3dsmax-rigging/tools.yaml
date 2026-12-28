@@ -341,6 +341,40 @@ tools:
       render: false
       targets: []
     produces: ['system_info']
+  - name: get_cloth_capability
+    description: Read-only probe of native Cloth simulation capability on explicit or selected nodes and their actual modifier stacks.
+    source_file: action_get_cloth_capability.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        node_names: {type: array, items: {type: string, minLength: 1}}
+        handles: {type: array, items: {type: integer}}
+        use_selection: {type: boolean, default: false}
+        property_names: {type: array, items: {type: string, minLength: 1}}
+    output_schema: *output_schema
+    timeout_hint_secs: 15
+    read_only: true
+    destructive: false
+    idempotent: true
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false}
+    intent: "Report unavailable, unsupported, or supported native Cloth capability from the modifier stack without mutating or simulating."
+    tool_role: read_only
+    risk: low
+    search_aliases: ["get_cloth_capability", "cloth capability", "native cloth simulation check"]
+    side_effects:
+      creates: false
+      modifies: false
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: []
+    produces: ['system_info']
   - name: get_skin_weights
     description: Read native Skin modifier weights and normalization state for explicit vertices.
     source_file: action_get_skin_weights.py

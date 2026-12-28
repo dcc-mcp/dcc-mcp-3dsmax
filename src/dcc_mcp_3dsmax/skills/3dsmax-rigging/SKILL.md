@@ -54,7 +54,10 @@ the shared `point | orient | aim | parent` names while the older
 
 Character-system helpers are limited to availability checks so optional biped
 or CAT support can fail gracefully when the host installation does not expose
-those APIs.
+those APIs. `get_cloth_capability` performs a read-only probe of native Cloth
+modifiers on explicit or selected nodes and reports `unavailable`,
+`unsupported`, or `supported` without inferring solver support from vertex
+motion or running simulate, bake, reset, or cache writes.
 
 `dcc-mcp/rig-state@1`, `dcc-mcp/pose@1`, and the Skin weight JSON shape are
 thin adapter contracts pending the shared Core verification owner tracked by
