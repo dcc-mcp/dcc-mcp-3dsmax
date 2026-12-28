@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from dcc_mcp_3dsmax._mesh_ops import modifier_parameters, modifier_stack_entries
-from dcc_mcp_3dsmax._rigging_utils import rig_success
+from dcc_mcp_3dsmax._rigging_utils import rig_error, rig_success
 from dcc_mcp_3dsmax._scene_utils import json_safe, node_identity
 
 STATUS_UNAVAILABLE = "unavailable"
@@ -22,6 +22,7 @@ _CLOTH_TOKENS: Tuple[str, ...] = ("cloth", "clothmodifier", "mcloth")
 _VERSION_ATTRS: Tuple[str, ...] = ("version", "clothVersion", "pluginVersion", "solverVersion")
 _RANGE_START_ATTRS: Tuple[str, ...] = ("simStartFrame", "startFrame", "start_frame", "simStart")
 _RANGE_END_ATTRS: Tuple[str, ...] = ("simEndFrame", "endFrame", "end_frame", "simEnd")
+_RANGE_ENABLE_END_ATTRS: Tuple[str, ...] = ("enableEndFrame", "enable_end_frame", "useEndFrame")
 _CLOTH_NODE_ATTRS: Tuple[str, ...] = ("clothNodes", "cloth_nodes", "clothObjects")
 _COLLIDER_NODE_ATTRS: Tuple[str, ...] = (
     "collisionNodes",
@@ -71,6 +72,7 @@ def inspect_cloth_capability(
     top_detected_methods: Dict[str, List[str]] = {key: [] for key in _OPERATION_CANDIDATES}
     top_unreadable: Dict[str, str] = {}
 
+    stack_errors: List[Dict[str, Any]] = []
     for node in nodes:
         row = _inspect_node_cloth(
             runtime,
@@ -80,6 +82,13 @@ def inspect_cloth_capability(
             property_names=property_names,
         )
         node_rows.append(row)
+        if row["modifier_stack_error"]:
+            stack_errors.append(
+                {
+                    "node": row["node"],
+                    "error": row["modifier_stack_error"],
+                }
+            )
 
         if first_version is None and row["native_version"] is not None:
             first_version = row["native_version"]
@@ -107,6 +116,18 @@ def inspect_cloth_capability(
             for method in methods:
                 if method not in top_detected_methods[op_name]:
                     top_detected_methods[op_name].append(method)
+
+    if stack_errors:
+        return rig_error(
+            "Failed to read modifier stack while checking native Cloth simulation capability",
+            host_available=host_available,
+            host_symbols=host_symbols,
+            native_version=first_version,
+            inferred_from_motion=False,
+            stack_errors=stack_errors,
+            nodes=node_rows,
+            count=len(node_rows),
+        )
 
     supported_count = sum(1 for row in node_rows if row["status"] == STATUS_SUPPORTED)
     if supported_count > 0:
@@ -167,7 +188,7 @@ def _probe_host_symbols(runtime: Any) -> Dict[str, bool]:
 
 
 def _read_runtime_version(runtime: Any) -> Optional[str]:
-    """Read host/plugin version strictly without fabricating defaults."""
+    """Read host Cloth plugin version strictly without fabricating defaults."""
     for attr in ("clothVersion", "cloth_version"):
         try:
             value = getattr(runtime, attr, None)
@@ -175,23 +196,27 @@ def _read_runtime_version(runtime: Any) -> Optional[str]:
             value = None
         if value is not None:
             return str(value)
-
-    max_version = getattr(runtime, "maxVersion", None)
-    if callable(max_version):
-        try:
-            value = max_version()
-            if value is not None:
-                return str(json_safe(value))
-        except Exception:  # noqa: BLE001
-            pass
     return None
 
 
-def _is_cloth_modifier(modifier: Any) -> bool:
-    """Return True only when a modifier's name or class matches native Cloth."""
-    name = str(getattr(modifier, "name", "") or "").lower().replace("_", "").replace(" ", "")
+def _modifier_native_type(runtime: Any, modifier: Any) -> str:
+    """Return the host modifier class name via ``runtime.classOf`` when available."""
+    class_of = getattr(runtime, "classOf", None)
+    if not callable(class_of):
+        return ""
+    try:
+        return str(class_of(modifier) or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_cloth_modifier(runtime: Any, modifier: Any) -> bool:
+    """Return True only when a modifier's native class matches Cloth."""
+    native_type = _modifier_native_type(runtime, modifier)
+    if native_type:
+        return native_type.lower().replace("_", "").replace(" ", "") in _CLOTH_TOKENS
     type_name = type(modifier).__name__.lower().replace("_", "").replace(" ", "")
-    return name in _CLOTH_TOKENS or type_name in _CLOTH_TOKENS
+    return type_name in _CLOTH_TOKENS
 
 
 def _is_skin_modifier(modifier: Any) -> bool:
@@ -218,7 +243,8 @@ def _inspect_node_cloth(
     has_skin = False
 
     for index, modifier in enumerate(raw_modifiers, start=1):
-        is_cloth = _is_cloth_modifier(modifier)
+        native_type = _modifier_native_type(runtime, modifier)
+        is_cloth = _is_cloth_modifier(runtime, modifier)
         is_skin = _is_skin_modifier(modifier)
         if is_skin:
             has_skin = True
@@ -229,6 +255,7 @@ def _inspect_node_cloth(
                 "index": index,
                 "name": str(getattr(modifier, "name", "") or type(modifier).__name__),
                 "type": type(modifier).__name__,
+                "native_type": native_type or None,
                 "enabled": bool(getattr(modifier, "enabled", True)),
                 "is_cloth": is_cloth,
                 "is_skin": is_skin,
@@ -246,7 +273,9 @@ def _inspect_node_cloth(
         for index, modifier in cloth_entries
     ]
 
-    if cloth_modifier_details:
+    if stack_error:
+        status: Optional[str] = "error"
+    elif cloth_modifier_details:
         status = STATUS_SUPPORTED
     elif not host_available:
         status = STATUS_UNAVAILABLE
@@ -257,7 +286,14 @@ def _inspect_node_cloth(
     if stack_error:
         node_unreadable["modifier_stack"] = stack_error
 
-    if cloth_modifier_details:
+    if stack_error:
+        native_version = host_version
+        simulation_range = None
+        cloth_nodes = None
+        collider_nodes = None
+        operations = {key: False for key in _OPERATION_CANDIDATES}
+        detected_methods = {key: [] for key in _OPERATION_CANDIDATES}
+    elif cloth_modifier_details:
         primary = cloth_modifier_details[0]
         native_version = primary["native_version"]
         simulation_range = primary["simulation_range"]
@@ -315,7 +351,7 @@ def _inspect_cloth_modifier(
         unreadable["native_version"] = "Cloth modifier did not expose a readable version attribute"
 
     sim_range, range_reason = _read_simulation_range(modifier)
-    if sim_range is None and range_reason:
+    if range_reason:
         unreadable["simulation_range"] = range_reason
 
     cloth_nodes, cloth_reason = _read_node_reference_list(modifier, _CLOTH_NODE_ATTRS, label="cloth nodes")
@@ -366,6 +402,7 @@ def _read_first_scalar(obj: Any, attrs: Sequence[str]) -> Optional[str]:
 def _read_simulation_range(modifier: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     start = None
     end = None
+    end_enabled: Optional[bool] = None
     for attr in _RANGE_START_ATTRS:
         try:
             value = getattr(modifier, attr, None)
@@ -382,9 +419,24 @@ def _read_simulation_range(modifier: Any) -> Tuple[Optional[Dict[str, Any]], Opt
         if value is not None and not callable(value):
             end = json_safe(value)
             break
+    for attr in _RANGE_ENABLE_END_ATTRS:
+        try:
+            value = getattr(modifier, attr, None)
+        except Exception:  # noqa: BLE001
+            continue
+        if value is not None and not callable(value):
+            end_enabled = bool(value)
+            break
     if start is None and end is None:
         return None, "Cloth modifier did not expose readable simulation start/end attributes"
-    return {"start": start, "end": end}, None
+    reasons: List[str] = []
+    if start is None:
+        reasons.append("simulation start frame is unreadable")
+    if end is None:
+        reasons.append("simulation end frame is unreadable")
+    if end_enabled is None:
+        reasons.append("simulation enableEndFrame flag is unreadable")
+    return {"start": start, "end": end, "end_enabled": end_enabled}, ("; ".join(reasons) if reasons else None)
 
 
 def _read_node_reference_list(

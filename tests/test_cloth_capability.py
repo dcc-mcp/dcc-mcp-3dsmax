@@ -68,13 +68,48 @@ class _FakeNode:
         self.modifiers = list(modifiers or [])
 
 
+class _UnreadableStackNode(_FakeNode):
+    def __init__(self, name: str, handle: int, class_name: str = "Editable_Poly") -> None:
+        self.name = name
+        self.handle = handle
+        self.className = class_name
+        self.parent = None
+        self.isHidden = False
+
+    @property
+    def modifiers(self):
+        raise RuntimeError("modifier stack access denied")
+
+
 class _FakeRuntime:
-    def __init__(self, nodes: List[_FakeNode], *, selection: List[_FakeNode] = None, expose_cloth: bool = True) -> None:
+    def __init__(
+        self,
+        nodes: List[_FakeNode],
+        *,
+        selection: List[_FakeNode] = None,
+        expose_cloth: bool = True,
+        class_map: Dict[int, str] = None,
+        max_version: Any = None,
+    ) -> None:
         self.objects = list(nodes)
         self.selection = list(selection if selection is not None else nodes[:1])
         self.add_modifier_calls = 0
+        self._class_map = dict(class_map or {})
+        self._max_version = max_version
         if expose_cloth:
             self.Cloth = object()
+
+    def classOf(self, obj: Any):  # noqa: N802 - mirrors pymxs naming
+        if id(obj) in self._class_map:
+            return self._class_map[id(obj)]
+        if isinstance(obj, (_ClothModifier, _UnreadableNodesCloth)):
+            return "Cloth"
+        return getattr(obj, "className", type(obj).__name__)
+
+    def maxVersion(self):  # noqa: N802 - mirrors pymxs naming
+        if self._max_version is None:
+            raise RuntimeError("maxVersion not configured")
+        return self._max_version
 
     def getNodeByName(self, name: str):  # noqa: N802 - mirrors pymxs naming
         for node in self.objects:
@@ -148,6 +183,7 @@ def test_cloth_capability_reports_supported_with_metadata_and_zero_side_effects(
         version="2024.1",
         simStartFrame=0,
         simEndFrame=100,
+        enableEndFrame=True,
         clothNodes=[drape],
         collisionNodes=[collider],
         cacheFile="cape.mcx",
@@ -162,7 +198,7 @@ def test_cloth_capability_reports_supported_with_metadata_and_zero_side_effects(
     assert data["capability_status"] == "supported"
     assert data["host_available"] is True
     assert data["native_version"] == "2024.1"
-    assert data["simulation_range"] == {"start": 0, "end": 100}
+    assert data["simulation_range"] == {"start": 0, "end": 100, "end_enabled": True}
     assert data["cloth_nodes"][0]["node_name"] == "cape_mesh"
     assert data["collider_nodes"][0]["node_name"] == "body_collider"
     assert data["operations"] == {"simulate": True, "bake": True, "reset": True, "cache": True}
@@ -221,6 +257,74 @@ def test_cloth_capability_errors_on_empty_selection_and_missing_node(monkeypatch
 
     assert empty_sel["success"] is False
     assert missing["success"] is False
+
+
+def test_cloth_capability_classifies_by_native_class_not_display_name(monkeypatch):
+    fake_named_cloth = _FakeModifier("Cloth")
+    renamed_real_cloth = _FakeModifier("CapeSolver", simStartFrame=0, simEndFrame=30, enableEndFrame=False)
+    node_spoof = _FakeNode("spoof_node", 60, [fake_named_cloth])
+    node_renamed = _FakeNode("renamed_node", 61, [renamed_real_cloth])
+    runtime = _FakeRuntime(
+        [node_spoof, node_renamed],
+        expose_cloth=True,
+        class_map={id(fake_named_cloth): "Bend", id(renamed_real_cloth): "Cloth"},
+    )
+    _install_runtime(monkeypatch, runtime)
+
+    result = _load_action().main(node_names=["spoof_node", "renamed_node"])
+
+    assert result["success"] is True
+    by_name = {row["node"]["node_name"]: row for row in result["data"]["nodes"]}
+    assert by_name["spoof_node"]["status"] == "unsupported"
+    assert by_name["spoof_node"]["has_cloth_modifier"] is False
+    assert by_name["spoof_node"]["modifier_stack"][0]["native_type"] == "Bend"
+    assert by_name["renamed_node"]["status"] == "supported"
+    assert by_name["renamed_node"]["has_cloth_modifier"] is True
+    assert by_name["renamed_node"]["modifier_stack"][0]["native_type"] == "Cloth"
+    assert by_name["renamed_node"]["simulation_range"] == {"start": 0, "end": 30, "end_enabled": False}
+
+
+def test_cloth_capability_returns_error_when_modifier_stack_unreadable(monkeypatch):
+    broken_node = _UnreadableStackNode("broken_mesh", 70)
+    _install_runtime(monkeypatch, _FakeRuntime([broken_node], expose_cloth=True))
+
+    result = _load_action().main(node_names=["broken_mesh"])
+
+    assert result["success"] is False
+    assert "modifier stack" in result["message"].lower()
+    assert result["data"]["stack_errors"][0]["node"]["node_name"] == "broken_mesh"
+    assert "modifier stack access denied" in result["data"]["stack_errors"][0]["error"]
+    assert result["data"]["nodes"][0]["status"] == "error"
+
+
+def test_cloth_capability_does_not_fall_back_to_max_version(monkeypatch):
+    cloth_mod = _ClothModifier("Cloth", simStartFrame=0, simEndFrame=25, enableEndFrame=False)
+    node = _FakeNode("no_cloth_ver", 80, [cloth_mod])
+    runtime = _FakeRuntime([node], expose_cloth=True, max_version=[26000, 62, 0, 2024])
+    _install_runtime(monkeypatch, runtime)
+
+    result = _load_action().main(node_names=["no_cloth_ver"])
+
+    assert result["success"] is True
+    data = result["data"]
+    assert data["native_version"] is None
+    assert "native_version" in data["unreadable"]
+    assert data["simulation_range"] == {"start": 0, "end": 25, "end_enabled": False}
+
+
+def test_cloth_capability_reports_partial_range_and_missing_enable_end_frame(monkeypatch):
+    cloth_mod = _ClothModifier("Cloth", simStartFrame=5)
+    node = _FakeNode("partial_range", 81, [cloth_mod])
+    _install_runtime(monkeypatch, _FakeRuntime([node], expose_cloth=True))
+
+    result = _load_action().main(node_names=["partial_range"])
+
+    assert result["success"] is True
+    data = result["data"]
+    assert data["simulation_range"] == {"start": 5, "end": None, "end_enabled": None}
+    reason = data["nodes"][0]["cloth_modifiers"][0]["unreadable"]["simulation_range"]
+    assert "end frame" in reason.lower()
+    assert "enableendframe" in reason.lower()
 
 
 def test_cloth_capability_tool_declaration_is_read_only():
