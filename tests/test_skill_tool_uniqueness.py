@@ -1,26 +1,19 @@
-"""Guard against unregistered duplicate tool names across bundled 3ds Max skills."""
+"""Guard against duplicate tool names across bundled 3ds Max skills."""
 
 from __future__ import annotations
 
 import collections
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List
 
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUNDLED_SKILLS_DIR = REPO_ROOT / "src" / "dcc_mcp_3dsmax" / "skills"
 
-# Existing cross-skill tool name overlaps retained for backwards compatibility
-# because each pair exposes a different action signature or payload contract.
-# Do not add new entries here; give new tools distinct unqualified names.
-ALLOWED_DUPLICATE_TOOL_NAMES = {
-    "capture_viewport": frozenset({"3dsmax-render", "3dsmax-viewport"}),
-    "import_to_scene": frozenset({"3dsmax-asset-import", "3dsmax-import-to-scene"}),
-    "list_cameras": frozenset({"3dsmax-camera-lighting", "3dsmax-scene"}),
-}  # type: Dict[str, Set[str]]
 
-
+# Cross-skill duplicate tool names are forbidden across bundled 3ds Max skills.
+# Give every exported tool a distinct unqualified name.
 def _collect_tool_names() -> Dict[str, List[str]]:
     by_name = collections.defaultdict(list)  # type: Dict[str, List[str]]
     for tools_yaml in sorted(BUNDLED_SKILLS_DIR.glob("*/tools.yaml")):
@@ -34,7 +27,7 @@ def _collect_tool_names() -> Dict[str, List[str]]:
     return by_name
 
 
-def test_no_unregistered_duplicate_tool_names_across_bundled_skills() -> None:
+def test_no_duplicate_tool_names_across_bundled_skills() -> None:
     by_name = _collect_tool_names()
     assert by_name, "Expected bundled skill tools.yaml files to declare tools"
 
@@ -44,24 +37,10 @@ def test_no_unregistered_duplicate_tool_names_across_bundled_skills() -> None:
         if len(skills) > 1
     }
 
-    unexpected = {
-        name: sorted(skills)
-        for name, skills in observed_duplicates.items()
-        if ALLOWED_DUPLICATE_TOOL_NAMES.get(name) != skills
-    }
-    stale_allowlist = sorted(
-        name
-        for name in ALLOWED_DUPLICATE_TOOL_NAMES
-        if name not in observed_duplicates
-    )
-
-    assert not unexpected, (
-        "Found unregistered cross-skill duplicate tool names: {!r}. "
+    assert not observed_duplicates, (
+        "Found cross-skill duplicate tool names: {!r}. "
         "Prefer unique tool names across bundled skills."
-    ).format(unexpected)
-    assert not stale_allowlist, (
-        "Stale entries in ALLOWED_DUPLICATE_TOOL_NAMES (no longer duplicated): {!r}"
-    ).format(stale_allowlist)
+    ).format({name: sorted(skills) for name, skills in observed_duplicates.items()})
 
 
 def test_no_duplicate_tool_names_within_single_skill() -> None:
