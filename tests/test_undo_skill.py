@@ -760,6 +760,7 @@ EXPECTED_WRITE_GRANULARITY = {
     "group_nodes": _undo_utils.GRANULARITY_BATCH_CALL,
     "set_visibility": _undo_utils.GRANULARITY_BATCH_CALL,
     "center_pivots": _undo_utils.GRANULARITY_BATCH_CALL,
+    "set_pivot": _undo_utils.GRANULARITY_BATCH_CALL,
     "freeze_transforms": _undo_utils.GRANULARITY_BATCH_CALL,
 }
 

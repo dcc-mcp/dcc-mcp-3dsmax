@@ -1717,6 +1717,118 @@ tools:
       notes: >-
         Centres pivots on N nodes in one call. Undo once and re-read the pivots; repeat while they
         still differ, because 3ds Max may or may not group the writes.
+  - name: set_pivot
+    description: >-
+      Set pivot position for one or more nodes by explicit world/local
+      coordinates, relative offset, or bounding-box/origin alignment, and
+      verify the resulting pivot by readback.
+    source_file: action_set_pivot.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        node_name:
+          type: string
+          minLength: 1
+          description: Single node name to update.
+        node_names:
+          type: array
+          minItems: 1
+          items: {type: string, minLength: 1}
+          description: Node names to update.
+        handles:
+          type: array
+          minItems: 1
+          items: {type: integer}
+          description: Object handles to update.
+        position:
+          description: Optional [x, y, z] array or {x, y, z} object pivot coordinate or offset.
+          oneOf:
+            - type: array
+              minItems: 3
+              maxItems: 3
+              items: {type: number}
+            - type: object
+              additionalProperties: false
+              required: [x, y, z]
+              properties:
+                x: {type: number}
+                y: {type: number}
+                z: {type: number}
+        space:
+          type: string
+          enum: [world, local]
+          default: world
+          description: Coordinate space for position when provided.
+        relative:
+          type: boolean
+          default: false
+          description: Treat position as an offset from the current pivot when true.
+        align:
+          type: string
+          enum: [center, bottom_center, top_center, min, max, origin]
+          description: Align pivot to node bounding box or world origin (mutually exclusive with position).
+        tolerance:
+          type: number
+          exclusiveMinimum: 0
+          default: 0.0001
+          description: Maximum allowed per-axis difference during pivot readback verification.
+    output_schema:
+      type: object
+      additionalProperties: true
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        status: {type: string}
+        message: {type: string}
+        data:
+          type: object
+          additionalProperties: true
+          properties:
+            space: {type: string, enum: [world, local]}
+            relative: {type: boolean}
+            align: {type: [string, "null"]}
+            count: {type: integer}
+            nodes: {type: array}
+            postcondition:
+              type: object
+              required: [verified, tolerance, checks]
+              properties:
+                verified: {type: boolean}
+                tolerance: {type: number}
+                checks: {type: array}
+    timeout_hint_secs: 15
+    read_only: false
+    destructive: false
+    idempotent: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
+    intent: "Set node pivot position or alignment with readback verification."
+    tool_role: action
+    risk: medium
+    search_aliases: ["set_pivot", "set pivot", "pivot point", "move pivot", "align pivot"]
+    side_effects:
+      creates: false
+      modifies: true
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: ['scene_nodes']
+    produces: ['scene_nodes']
+    undo:
+      supported: true
+      granularity: batch_call
+      notes: >-
+        Sets pivots on N nodes in one call. Undo once and re-read the pivots; repeat while they
+        still differ, because 3ds Max may or may not group the writes.
   - name: freeze_transforms
     description: >-
       Freeze or reset transforms for nodes by names or object handles.
