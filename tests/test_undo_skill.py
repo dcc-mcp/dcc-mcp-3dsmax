@@ -755,6 +755,7 @@ EXPECTED_WRITE_GRANULARITY = {
     "batch_rename_objects": _undo_utils.GRANULARITY_BATCH_CALL,
     "transform_object": _undo_utils.GRANULARITY_BATCH_CALL,
     "clone_objects": _undo_utils.GRANULARITY_BATCH_CALL,
+    "array_instances": _undo_utils.GRANULARITY_BATCH_CALL,
     "merge_file": _undo_utils.GRANULARITY_BATCH_CALL,
     "duplicate_nodes": _undo_utils.GRANULARITY_BATCH_CALL,
     "group_nodes": _undo_utils.GRANULARITY_BATCH_CALL,

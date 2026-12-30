@@ -2298,6 +2298,158 @@ tools:
       notes: >-
         Clones N nodes in one call. Undo once and re-check the node list; repeat while clones are still
         present, because 3ds Max may or may not group the per-node writes into a single entry.
+  - name: array_instances
+    description: >-
+      Create a linear or radial array of cloned nodes (instance, copy, or
+      reference) with unique names and postcondition readback verification.
+      count is the total number of items per source node, including the source
+      itself (creates count - 1 clones). Full 360-degree radial arrays step by
+      total_angle / count so the first and last items do not overlap; partial
+      arcs step by total_angle / (count - 1).
+    source_file: action_array_instances.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [count]
+      properties:
+        node_name:
+          type: string
+          minLength: 1
+          description: Single source node name to array.
+        node_names:
+          type: array
+          minItems: 1
+          items: {type: string, minLength: 1}
+          description: Source node names to array.
+        handles:
+          type: array
+          minItems: 1
+          items: {type: integer}
+          description: Source object handles to array.
+        count:
+          type: integer
+          minimum: 1
+          description: Total items per source node including the source itself (creates count - 1 clones).
+        mode:
+          type: string
+          enum: [linear, radial]
+          default: linear
+          description: Array distribution mode.
+        clone_mode:
+          type: string
+          enum: [instance, copy, reference]
+          default: instance
+          description: Clone relationship used for each created node.
+        offset:
+          description: Per-step [dx, dy, dz] array or {x, y, z} object offset (required for linear mode).
+          oneOf:
+            - type: array
+              minItems: 3
+              maxItems: 3
+              items: {type: number}
+            - type: object
+              additionalProperties: false
+              required: [x, y, z]
+              properties:
+                x: {type: number}
+                y: {type: number}
+                z: {type: number}
+        center:
+          description: Rotation center [x, y, z] array or {x, y, z} object for radial mode (default [0, 0, 0]).
+          oneOf:
+            - type: array
+              minItems: 3
+              maxItems: 3
+              items: {type: number}
+            - type: object
+              additionalProperties: false
+              required: [x, y, z]
+              properties:
+                x: {type: number}
+                y: {type: number}
+                z: {type: number}
+        axis:
+          type: string
+          enum: [x, y, z]
+          default: z
+          description: World rotation axis for radial mode.
+        total_angle:
+          type: number
+          default: 360.0
+          description: Total sweep angle in degrees for radial mode.
+        name_suffix:
+          type: string
+          default: _array
+          description: Optional suffix applied before the item index to produce unique clone names.
+        tolerance:
+          type: number
+          exclusiveMinimum: 0
+          default: 0.0001
+          description: Maximum allowed error during position and rotation readback verification.
+    output_schema:
+      type: object
+      additionalProperties: true
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        status: {type: string}
+        message: {type: string}
+        data:
+          type: object
+          additionalProperties: true
+          properties:
+            mode: {type: string, enum: [linear, radial]}
+            clone_mode: {type: string, enum: [instance, copy, reference]}
+            count: {type: integer}
+            source_count: {type: integer}
+            created_count: {type: integer}
+            created_nodes:
+              type: array
+              items: {type: string}
+            items: {type: array}
+            postcondition:
+              type: object
+              required: [verified, tolerance, checks]
+              properties:
+                verified: {type: boolean}
+                tolerance: {type: number}
+                checks: {type: array}
+            warnings:
+              type: array
+              items: {type: string}
+    timeout_hint_secs: 30
+    read_only: false
+    destructive: false
+    idempotent: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
+    intent: "Create linear or radial node arrays with verified transforms and sharing."
+    tool_role: action
+    risk: medium
+    search_aliases: ["array_instances", "array instances", "linear array", "radial array", "circular array", "polar array"]
+    side_effects:
+      creates: true
+      modifies: false
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: ["scene_nodes"]
+    produces: ["scene_nodes"]
+    undo:
+      supported: true
+      granularity: batch_call
+      notes: >-
+        Creates (count - 1) clones per source node in one call. Undo once and re-check the node list;
+        repeat while arrayed clones are still present, because 3ds Max may or may not group them into
+        a single entry.
   - name: analyze_node_orientation
     description: >-
       Report pivot, bounding box, local axis directions and drift, and the
