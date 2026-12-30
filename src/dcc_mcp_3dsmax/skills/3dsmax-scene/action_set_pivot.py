@@ -77,6 +77,23 @@ def _max_error(left: Optional[Sequence[float]], right: Sequence[float]) -> Optio
     return max(abs(left[0] - right[0]), abs(left[1] - right[1]), abs(left[2] - right[2]))
 
 
+def _dedupe_nodes(nodes: Sequence[Any]) -> List[Any]:
+    seen = set()
+    unique: List[Any] = []
+    for node in nodes:
+        identity = node_identity(node)
+        object_id = identity.get("object_id")
+        if object_id is not None:
+            key: Any = ("handle", object_id)
+        else:
+            key = ("name", identity.get("node_name"), id(node))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(node)
+    return unique
+
+
 @with_max
 def main(
     node_name: Optional[str] = None,
@@ -141,16 +158,16 @@ def main(
 
     merged_names: List[str] = []
     if node_name is not None:
-        text = str(node_name).strip()
-        if not text:
+        raw_name = str(node_name)
+        if not raw_name.strip():
             return {"success": False, "message": "node_name must be a non-empty string", "data": {}}
-        merged_names.append(text)
+        merged_names.append(raw_name)
     if node_names is not None:
         for item in node_names:
-            text = str(item).strip()
-            if not text:
+            raw_name = str(item)
+            if not raw_name.strip():
                 return {"success": False, "message": "node_names entries must be non-empty strings", "data": {}}
-            merged_names.append(text)
+            merged_names.append(raw_name)
 
     rt = get_runtime()
     resolved = resolve_node_objects(rt, node_names=merged_names or None, handles=handles)
@@ -159,7 +176,7 @@ def main(
 
     updated: List[Dict[str, Any]] = []
     checks: List[Dict[str, Any]] = []
-    for node in resolved["objects"]:
+    for node in _dedupe_nodes(resolved["objects"]):
         identity = node_identity(node)
         before_pivot = point3_to_list(getattr(node, "pivot", None))
         if before_pivot is None:
@@ -220,7 +237,8 @@ def main(
                 target = _local_to_world(rows, pos_values, include_translation=True)
 
         try:
-            node.pivot = rt.Point3(float(target[0]), float(target[1]), float(target[2]))
+            written = rt.Point3(float(target[0]), float(target[1]), float(target[2]))
+            node.pivot = written
         except Exception as exc:  # noqa: BLE001
             return {
                 "success": False,
@@ -235,11 +253,14 @@ def main(
             }
 
         after_pivot = point3_to_list(getattr(node, "pivot", None))
-        err = _max_error(after_pivot, target)
-        verified = after_pivot is not None and vector_equal(after_pivot, target, tolerance=tol)
+        expected = point3_to_list(written)
+        if expected is None:
+            expected = target
+        err = _max_error(after_pivot, expected)
+        verified = after_pivot is not None and vector_equal(after_pivot, expected, tolerance=tol)
         check = {
             "node": identity,
-            "expected_pivot": target,
+            "expected_pivot": expected,
             "actual_pivot": after_pivot,
             "max_error": err,
             "verified": verified,

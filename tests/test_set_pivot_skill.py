@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import struct
 import sys
 import types
 from pathlib import Path
@@ -291,3 +292,62 @@ def test_set_pivot_tools_yaml_contract_and_executor(monkeypatch):
     )
     assert result["success"] is True
     assert result["data"]["postcondition"]["verified"] is True
+
+
+def test_set_pivot_preserves_exact_whitespace_node_names(monkeypatch):
+    trimmed = _FakeNode("hero", 1, pivot=(0.0, 0.0, 0.0))
+    padded = _FakeNode(" hero ", 2, pivot=(0.0, 0.0, 0.0))
+    _install_fake_pymxs(monkeypatch, [trimmed, padded])
+    action = _load_action().main
+
+    res_single = action(node_name=" hero ", position=[1.0, 2.0, 3.0])
+    assert res_single["success"] is True
+    assert [trimmed.pivot.x, trimmed.pivot.y, trimmed.pivot.z] == [0.0, 0.0, 0.0]
+    assert [padded.pivot.x, padded.pivot.y, padded.pivot.z] == [1.0, 2.0, 3.0]
+
+    res_multi = action(node_names=[" hero "], position=[4.0, 5.0, 6.0])
+    assert res_multi["success"] is True
+    assert [trimmed.pivot.x, trimmed.pivot.y, trimmed.pivot.z] == [0.0, 0.0, 0.0]
+    assert [padded.pivot.x, padded.pivot.y, padded.pivot.z] == [4.0, 5.0, 6.0]
+
+
+def test_set_pivot_deduplicates_relative_offset_references(monkeypatch):
+    hero = _FakeNode("hero", 1, pivot=(0.0, 0.0, 0.0))
+    _install_fake_pymxs(monkeypatch, [hero])
+
+    result = _load_action().main(
+        node_names=["hero", "hero"],
+        handles=[1],
+        position=[1.0, 0.0, 0.0],
+        relative=True,
+    )
+    assert result["success"] is True
+    assert result["data"]["count"] == 1
+    assert len(result["data"]["postcondition"]["checks"]) == 1
+    assert [hero.pivot.x, hero.pivot.y, hero.pivot.z] == [1.0, 0.0, 0.0]
+
+
+def test_set_pivot_verifies_against_float32_point3_readback(monkeypatch):
+    def _to_f32(value: float) -> float:
+        return struct.unpack("f", struct.pack("f", float(value)))[0]
+
+    class _Float32Point3:
+        def __init__(self, x: float, y: float, z: float) -> None:
+            self.x = _to_f32(x)
+            self.y = _to_f32(y)
+            self.z = _to_f32(z)
+
+    class _Float32Runtime(_FakeRuntime):
+        Point3 = _Float32Point3
+
+    node = _FakeNode("far_node", 42, pivot=(0.0, 0.0, 0.0))
+    runtime = _Float32Runtime([node])
+    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
+
+    result = _load_action().main(node_name="far_node", position=[5000.2, 0.0, 0.0])
+    assert result["success"] is True
+    assert result["data"]["postcondition"]["verified"] is True
+    assert result["data"]["nodes"][0]["requested_pivot"] == [5000.2, 0.0, 0.0]
+    assert result["data"]["nodes"][0]["after_pivot"] == [_to_f32(5000.2), 0.0, 0.0]
+    assert result["data"]["postcondition"]["checks"][0]["expected_pivot"] == [_to_f32(5000.2), 0.0, 0.0]
+    assert result["data"]["postcondition"]["checks"][0]["max_error"] == 0.0
