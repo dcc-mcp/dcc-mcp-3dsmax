@@ -134,6 +134,7 @@ they are declared `batch_call`. They are not listed below because all four are
 | `3dsmax-scene__clone_objects` | yes | `batch_call` | One call clones N nodes. |
 | `3dsmax-scene__set_visibility` | yes | `batch_call` | One call sets visibility on N nodes. |
 | `3dsmax-scene__center_pivots` | yes | `batch_call` | One call centres pivots on N nodes. |
+| `3dsmax-scene__set_pivot` | yes | `batch_call` | One call sets pivots on N nodes. |
 | `3dsmax-scene__freeze_transforms` | yes | `batch_call` | One call freezes N nodes. |
 | `3dsmax-scene__create_selection_set` | depends | `script_defined` | Undo coverage for named selection sets depends on the host; call `delete_selection_set` to undo deterministically. |
 | `3dsmax-scene__replace_selection_set` | depends | `script_defined` | Undo coverage depends on the host; re-run with the previous node references to restore the contents. |
