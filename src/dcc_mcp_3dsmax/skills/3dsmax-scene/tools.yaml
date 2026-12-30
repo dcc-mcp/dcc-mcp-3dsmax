@@ -2445,11 +2445,11 @@ tools:
     produces: ["scene_nodes"]
     undo:
       supported: true
-      granularity: batch_call
+      granularity: single_call
       notes: >-
-        Creates (count - 1) clones per source node in one call. Undo once and re-check the node list;
-        repeat while arrayed clones are still present, because 3ds Max may or may not group them into
-        a single entry.
+        Creates (count - 1) clones per source node and applies transforms inside one native undo
+        scope (pymxs.undo with theHold fallback). If a host cannot engage undo recording, the
+        response includes a warning.
   - name: analyze_node_orientation
     description: >-
       Report pivot, bounding box, local axis directions and drift, and the

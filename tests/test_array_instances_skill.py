@@ -47,7 +47,11 @@ class _Quat:
 
 
 class _BoxObject:
-    pass
+    def __init__(self, key: object = None) -> None:
+        self.key = object() if key is None else key
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _BoxObject) and self.key == other.key
 
 
 class _FakeNode:
@@ -59,14 +63,17 @@ class _FakeNode:
         pos=(0.0, 0.0, 0.0),
         rotation=(0.0, 0.0, 0.0, 1.0),
         base_object=None,
+        wrap_base_object_on_read: bool = False,
+        mutate_rot_on_pos_write=None,
         drop_pos_write: bool = False,
         return_none_pos_after_write: bool = False,
         drop_rot_write: bool = False,
         drop_name_write: bool = False,
     ) -> None:
-        self.name = name
         self.handle = handle
-        self.baseObject = base_object if base_object is not None else _BoxObject()
+        self._base_object = base_object if base_object is not None else _BoxObject()
+        self._wrap_base_object_on_read = wrap_base_object_on_read
+        self._mutate_rot_on_pos_write = mutate_rot_on_pos_write
         self.isHidden = False
         self.parent = None
         self._pos = _Point3(*pos) if pos is not None else None
@@ -76,6 +83,16 @@ class _FakeNode:
         self._drop_rot_write = drop_rot_write
         self._drop_name_write = drop_name_write
         self._name = name
+
+    @property
+    def baseObject(self):  # noqa: N802 - mirrors pymxs node attribute.
+        if self._wrap_base_object_on_read:
+            return _BoxObject(key=self._base_object.key)
+        return self._base_object
+
+    @baseObject.setter
+    def baseObject(self, value) -> None:  # noqa: N802 - mirrors pymxs node attribute.
+        self._base_object = value
 
     @property
     def name(self):
@@ -99,6 +116,8 @@ class _FakeNode:
         if self._drop_pos_write:
             return
         self._pos = value
+        if self._mutate_rot_on_pos_write is not None:
+            self._rotation = self._mutate_rot_on_pos_write
 
     @property
     def rotation(self):
@@ -111,15 +130,49 @@ class _FakeNode:
         self._rotation = value
 
 
+class _FakeHold:
+    def __init__(self) -> None:
+        self.begins = 0
+        self.accepts = []
+        self.cancels = 0
+        self._holding = False
+
+    def Begin(self) -> None:  # noqa: N802 - mirrors pymxs theHold API.
+        self.begins += 1
+        self._holding = True
+
+    def Accept(self, label) -> None:  # noqa: N802 - mirrors pymxs theHold API.
+        self.accepts.append(str(label))
+        self._holding = False
+
+    def Cancel(self) -> None:  # noqa: N802 - mirrors pymxs theHold API.
+        self.cancels += 1
+        self._holding = False
+
+    def Holding(self) -> bool:  # noqa: N802 - mirrors pymxs theHold API.
+        return self._holding
+
+
 class _FakeRuntime:
     Point3 = _Point3
     Quat = _Quat
 
-    def __init__(self, nodes, *, expose_are_nodes_instances: bool = True, refs_report_instance: bool = False) -> None:
+    def __init__(
+        self,
+        nodes,
+        *,
+        expose_are_nodes_instances: bool = True,
+        refs_report_instance: bool = False,
+        wrap_base_object_on_read: bool = False,
+        the_hold=None,
+    ) -> None:
         self.objects = list(nodes)
         self._next_handle = max((n.handle for n in nodes), default=0) + 1
         self._refs_report_instance = refs_report_instance
+        self._wrap_base_object_on_read = wrap_base_object_on_read
         self._references = set()
+        if the_hold is not None:
+            self.theHold = the_hold
         if expose_are_nodes_instances:
             self.areNodesInstances = self._are_nodes_instances
 
@@ -132,6 +185,7 @@ class _FakeRuntime:
             if node.rotation is not None
             else None,
             base_object=base_object,
+            wrap_base_object_on_read=self._wrap_base_object_on_read,
         )
         self._next_handle += 1
         self.objects.append(new_node)
@@ -144,14 +198,15 @@ class _FakeRuntime:
         return self._spawn(node, _BoxObject())
 
     def reference(self, node):
-        new_node = self._spawn(node, _BoxObject())
+        # In 3ds Max, a reference shares its baseObject with its source node.
+        new_node = self._spawn(node, node.baseObject)
         self._references.add((node.handle, new_node.handle))
         return new_node
 
     def _are_nodes_instances(self, left, right):
-        if self._refs_report_instance and (left.handle, right.handle) in self._references:
-            return True
-        return left.baseObject is right.baseObject
+        if (left.handle, right.handle) in self._references or (right.handle, left.handle) in self._references:
+            return self._refs_report_instance
+        return left.baseObject == right.baseObject
 
     def getNodeByName(self, name):  # noqa: N802 - mirrors pymxs runtime naming.
         for node in self.objects:
@@ -160,9 +215,22 @@ class _FakeRuntime:
         return None
 
 
-def _install_fake_pymxs(monkeypatch, nodes, **kwargs):
+def _install_fake_pymxs(monkeypatch, nodes, *, undo_calls=None, **kwargs):
     runtime = _FakeRuntime(nodes, **kwargs)
-    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
+    if undo_calls is not None:
+        import contextlib
+
+        @contextlib.contextmanager
+        def _fake_undo(enabled, label):
+            undo_calls.append(("enter", bool(enabled), str(label)))
+            try:
+                yield
+            finally:
+                undo_calls.append(("exit", bool(enabled), str(label)))
+
+        monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime, undo=_fake_undo))
+    else:
+        monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
     return runtime
 
 
@@ -274,7 +342,19 @@ def test_array_instances_reference_mode_with_and_without_predicate(monkeypatch):
     )
     assert res_warn["success"] is True
     assert "warnings" in res_warn["data"]
-    assert res_warn["data"]["items"][1]["shares_geometry"] is False
+    assert res_warn["data"]["items"][1]["shares_geometry"] is True
+
+    strut_ok = _FakeNode("strut_ok", 11, pos=(0.0, 0.0, 0.0))
+    _install_fake_pymxs(monkeypatch, [strut_ok], expose_are_nodes_instances=True, refs_report_instance=False)
+    res_ok = _load_action().main(
+        node_name="strut_ok",
+        count=2,
+        mode="linear",
+        offset=[1.0, 0.0, 0.0],
+        clone_mode="reference",
+    )
+    assert res_ok["success"] is True
+    assert res_ok["data"]["items"][1]["shares_geometry"] is True
 
     strut2 = _FakeNode("strut2", 2, pos=(0.0, 0.0, 0.0))
     _install_fake_pymxs(monkeypatch, [strut2], expose_are_nodes_instances=True, refs_report_instance=True)
@@ -287,6 +367,83 @@ def test_array_instances_reference_mode_with_and_without_predicate(monkeypatch):
     )
     assert res_fail["success"] is False
     assert "reported as an instance" in res_fail["message"]
+    assert res_fail["data"]["created_nodes"] == ["strut2_array_1"]
+    assert res_fail["data"]["clone"]["node_name"] == "strut2_array_1"
+
+
+def test_array_instances_uses_base_object_equality_not_identity(monkeypatch):
+    pillar = _FakeNode("pillar", 1, pos=(0.0, 0.0, 0.0), wrap_base_object_on_read=True)
+    _install_fake_pymxs(monkeypatch, [pillar], wrap_base_object_on_read=True)
+
+    assert pillar.baseObject is not pillar.baseObject
+    assert pillar.baseObject == pillar.baseObject
+
+    result = _load_action().main(
+        node_name="pillar",
+        count=3,
+        mode="linear",
+        offset=[2.0, 0.0, 0.0],
+        clone_mode="instance",
+    )
+    assert result["success"] is True
+    assert result["data"]["created_count"] == 2
+    assert all(item["shares_geometry"] is True for item in result["data"]["items"][1:])
+
+
+def test_array_instances_radial_detects_rotation_drift_after_pos_write(monkeypatch):
+    class _DriftRuntime(_FakeRuntime):
+        def instance(self, node):
+            new_node = super().instance(node)
+            new_node._mutate_rot_on_pos_write = _Quat(0.0, 0.0, 0.0, 1.0)
+            return new_node
+
+    blade = _FakeNode("blade", 1, pos=(2.0, 0.0, 0.0), rotation=(0.0, 0.0, 0.0, 1.0))
+    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=_DriftRuntime([blade])))
+
+    result = _load_action().main(
+        node_name="blade",
+        count=4,
+        mode="radial",
+        center=[0.0, 0.0, 0.0],
+        axis="z",
+        total_angle=360.0,
+    )
+    assert result["success"] is False
+    assert "rotation write did not take effect" in result["message"]
+    check = result["data"]["postcondition"]["checks"][0]
+    assert check["rotation_verified"] is False
+    assert check["verified"] is False
+    assert check["actual_rotation"] == [0.0, 0.0, 0.0, 1.0]
+    assert result["data"]["created_nodes"] == ["blade_array_1"]
+
+
+def test_array_instances_undo_scope_and_hold_fallback(monkeypatch):
+    undo_calls = []
+    node = _FakeNode("undo_box", 1, pos=(0.0, 0.0, 0.0))
+    _install_fake_pymxs(monkeypatch, [node], undo_calls=undo_calls)
+
+    result = _load_action().main(node_name="undo_box", count=2, mode="linear", offset=[1.0, 0.0, 0.0])
+    assert result["success"] is True
+    assert undo_calls == [
+        ("enter", True, "Array instances"),
+        ("exit", True, "Array instances"),
+    ]
+
+    hold = _FakeHold()
+    node2 = _FakeNode("hold_box", 2, pos=(0.0, 0.0, 0.0))
+    _install_fake_pymxs(monkeypatch, [node2], the_hold=hold)
+
+    res_hold = _load_action().main(node_name="hold_box", count=2, mode="linear", offset=[1.0, 0.0, 0.0])
+    assert res_hold["success"] is True
+    assert hold.begins == 1
+    assert hold.accepts == ["Array instances"]
+    assert hold.cancels == 0
+
+    node3 = _FakeNode("warn_box", 3, pos=(0.0, 0.0, 0.0))
+    _install_fake_pymxs(monkeypatch, [node3])
+    res_warn = _load_action().main(node_name="warn_box", count=2, mode="linear", offset=[1.0, 0.0, 0.0])
+    assert res_warn["success"] is True
+    assert any("Undo recording was not engaged" in w for w in res_warn["data"].get("warnings", []))
 
 
 def test_array_instances_unique_names_and_deduplication(monkeypatch):
@@ -358,6 +515,25 @@ def test_array_instances_readback_failures(monkeypatch):
     assert result["success"] is False
     assert "position write did not take effect" in result["message"]
     assert result["data"]["postcondition"]["verified"] is False
+    assert result["data"]["created_nodes"] == ["silent_array_1"]
+    assert result["data"]["created_count"] == 1
+    assert result["data"]["clone"]["node_name"] == "silent_array_1"
+
+    class _DropNameRuntime(_FakeRuntime):
+        def instance(self, node):
+            new_node = super().instance(node)
+            new_node._drop_name_write = True
+            return new_node
+
+    node2 = _FakeNode("unnamed", 2, pos=(0.0, 0.0, 0.0))
+    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=_DropNameRuntime([node2])))
+
+    res_name = _load_action().main(node_name="unnamed", count=2, mode="linear", offset=[5.0, 0.0, 0.0])
+    assert res_name["success"] is False
+    assert "name did not take effect" in res_name["message"]
+    assert res_name["data"]["created_nodes"] == ["unnamed"]
+    assert res_name["data"]["created_count"] == 1
+    assert res_name["data"]["clone"]["object_id"] == 3
 
 
 def test_array_instances_float32_point3_readback(monkeypatch):
@@ -395,7 +571,7 @@ def test_array_instances_tools_yaml_contract_and_executor(monkeypatch):
     assert "clone_mode" in tool["input_schema"]["properties"]
     assert "postcondition" in tool["output_schema"]["properties"]["data"]["properties"]
     assert tool["undo"]["supported"] is True
-    assert tool["undo"]["granularity"] == "batch_call"
+    assert tool["undo"]["granularity"] == "single_call"
 
     blade = _FakeNode("blade_exec", 99, pos=(1.0, 0.0, 0.0))
     _install_fake_pymxs(monkeypatch, [blade])

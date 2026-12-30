@@ -132,7 +132,7 @@ they are declared `batch_call`. They are not listed below because all four are
 | `3dsmax-scene__batch_rename_objects` | yes | `batch_call` | One call renames N nodes. |
 | `3dsmax-scene__transform_object` | yes | `batch_call` | One call transforms N nodes. |
 | `3dsmax-scene__clone_objects` | yes | `batch_call` | One call clones N nodes. |
-| `3dsmax-scene__array_instances` | yes | `batch_call` | One call creates `(count - 1)` clones per source node in a linear or radial array. |
+| `3dsmax-scene__array_instances` | yes | `single_call` | Creates `(count - 1)` clones per source node inside one native undo scope (`pymxs.undo` with `theHold` fallback); warns if undo recording could not be engaged. |
 | `3dsmax-scene__set_visibility` | yes | `batch_call` | One call sets visibility on N nodes. |
 | `3dsmax-scene__center_pivots` | yes | `batch_call` | One call centres pivots on N nodes. |
 | `3dsmax-scene__set_pivot` | yes | `batch_call` | One call sets pivots on N nodes. |
