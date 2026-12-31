@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.2.24](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.23...v0.2.24) (2026-12-31)
+
+
+### Features
+
+* **render:** add typed render_turntable tool with orbit manifest readback ([46dca59](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/46dca591a0ff4243d314b50076505f87f89a2245))
+* **render:** add typed render_turntable tool with orbit manifest readback ([5aaae0c](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/5aaae0c412ec5e9bd54f3faed281449f2c942a11))
+* **scene:** add typed array_instances tool with postcondition readback ([de3094c](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/de3094c1e431ab98ff01390411642bf87af95187))
+* **scene:** add typed array_instances tool with postcondition readback ([2dfe53b](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/2dfe53b312ca8517b97952509409510273f1319e))
+* **scene:** add typed set_pivot tool with postcondition readback ([#275](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/275)) ([4e75cbd](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/4e75cbde7d00e96dc1c7d849200b85c87c153ed3))
+
+
+### Bug Fixes
+
+* **render:** address PR review findings for render_turntable ([e74e080](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/e74e080e37ad05b68bd10f8935076ac4971abe6f))
+* **scene:** address review findings in array_instances ([6dac1ce](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/6dac1ce67ecad111d74d59641d8b88550eebff7a))
+
+
+### Code Refactoring
+
+* **skills:** dedupe duplicate tool declarations across bundled skills ([915ed42](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/915ed42ea645dbe249c714babc5b0432209bf1d8))
+* **skills:** dedupe duplicate tool declarations across bundled skills ([ecc2e08](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/ecc2e0850ec2670d4469ee4d8ae4f2534329f986)), closes [#156](https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues/156)
+
+
+### Documentation
+
+* **skills:** update llms tool lists and capture workflow for deduped exports ([32f4e9b](https://github.com/dcc-mcp/dcc-mcp-3dsmax/commit/32f4e9bb7881ec16c667a34a7a6c142e70c341c8))
+
 ## [0.2.23](https://github.com/dcc-mcp/dcc-mcp-3dsmax/compare/v0.2.22...v0.2.23) (2026-12-27)
 
 
