@@ -581,3 +581,71 @@ tools:
       targets: ["vray_ipr"]
     produces:
       - "ipr_state"
+
+  - name: render_turntable
+    description: >-
+      Render a deterministic N-frame orbit turntable sequence around a target
+      object or explicit bounding box. Computes camera poses in pure Python,
+      restores the previous active camera and cleans up temporary orbit nodes
+      in a finally block (unless keep_camera=true), and returns a manifest with
+      frame paths, camera poses, and honest color-management readback.
+    source_file: action_render_turntable.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    input_schema:
+      type: object
+      required: [output_dir]
+      additionalProperties: false
+      properties:
+        output_dir: {type: string, minLength: 1, description: Existing directory where turntable frames are written.}
+        target_name: {type: string, minLength: 1, description: Optional scene node name to frame.}
+        target_handle: {type: integer, description: Optional scene node handle to frame.}
+        bbox_min:
+          type: array
+          items: {type: number}
+          minItems: 3
+          maxItems: 3
+          description: Optional explicit bounding-box minimum [x, y, z]; requires bbox_max.
+        bbox_max:
+          type: array
+          items: {type: number}
+          minItems: 3
+          maxItems: 3
+          description: Optional explicit bounding-box maximum [x, y, z]; requires bbox_min.
+        frame_count: {type: integer, minimum: 1, maximum: 120, default: 8}
+        elevation_deg: {type: number, minimum: -89, maximum: 89, default: 15.0}
+        start_angle_deg: {type: number, default: 0.0}
+        radius: {type: number, exclusiveMinimum: 0, description: Optional positive orbit radius; derived from target bounds when omitted.}
+        fov_deg: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 180, description: Optional camera horizontal FOV in degrees.}
+        width: {type: integer, minimum: 1, maximum: 16384}
+        height: {type: integer, minimum: 1, maximum: 16384}
+        image_format: {type: string, enum: [png, jpg, jpeg, bmp, tif, tiff], default: png}
+        filename_prefix: {type: string, minLength: 1, default: turntable}
+        camera_name: {type: string, minLength: 1, default: _turntable_cam}
+        keep_camera: {type: boolean, default: false}
+        overwrite: {type: boolean, default: false}
+    output_schema: *output_schema
+    timeout_hint_secs: 300
+    read_only: false
+    destructive: false
+    idempotent: false
+    annotations: {read_only_hint: false, destructive_hint: false, idempotent_hint: false, open_world_hint: false}
+
+    intent: "Render a deterministic N-frame turntable orbit sequence with manifest and color-management readback."
+    tool_role: action
+    risk: medium
+    search_aliases: ["render_turntable", "render turntable", "turntable", "orbit render", "turntable sequence"]
+    side_effects:
+      creates: true
+      modifies: true
+      deletes: true
+      exports: true
+      imports: false
+      file_output: true
+      render: true
+      targets: ["file:image", "render_settings", "scene_nodes"]
+    produces:
+      - "file:image"
+      - "turntable_manifest"
+      - "render_settings"
