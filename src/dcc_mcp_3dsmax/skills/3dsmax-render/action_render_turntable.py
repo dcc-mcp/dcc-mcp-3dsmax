@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -19,6 +20,7 @@ from dcc_mcp_3dsmax._camera_light_utils import (
 from dcc_mcp_3dsmax._lookdev_utils import get_display_view_transform
 from dcc_mcp_3dsmax._render_utils import (
     IMAGE_EXTENSIONS,
+    _atomic_capture_target,
     _same_node,
     apply_runtime_setting,
     artifact_info,
@@ -51,6 +53,7 @@ DEFAULT_CAMERA_PREFIX = "_turntable_cam"
 MIN_AUTO_RADIUS = 1.0
 AUTO_RADIUS_MARGIN = 1.15
 DEFAULT_FRAMING_FOV_DEG = 45.0
+_UNSET = object()
 
 
 def _is_finite_number(value: Any) -> bool:
@@ -99,18 +102,56 @@ def _bbox_center_and_radius(bbox_min: Sequence[float], bbox_max: Sequence[float]
     return center, half_diag
 
 
+def _resolve_output_aspect_ratio(
+    runtime: Any,
+    width: Optional[int],
+    height: Optional[int],
+) -> float:
+    """Resolve display aspect ratio ``(width * pixel_aspect) / height``."""
+    raw_w = width if width is not None else getattr(runtime, "renderWidth", None)
+    raw_h = height if height is not None else getattr(runtime, "renderHeight", None)
+    raw_pa = getattr(runtime, "renderPixelAspect", 1.0)
+    try:
+        w = float(raw_w)
+        h = float(raw_h)
+    except (TypeError, ValueError):
+        return 1.0
+    if not (math.isfinite(w) and math.isfinite(h) and w > 0.0 and h > 0.0):
+        return 1.0
+    try:
+        pa = float(raw_pa)
+    except (TypeError, ValueError):
+        pa = 1.0
+    if not (math.isfinite(pa) and pa > 0.0):
+        pa = 1.0
+    return (w * pa) / h
+
+
 def compute_auto_radius(
     bbox_min: Sequence[float],
     bbox_max: Sequence[float],
     *,
     fov_deg: float = DEFAULT_FRAMING_FOV_DEG,
+    aspect_ratio: Optional[float] = None,
 ) -> float:
-    """Compute a deterministic orbit radius that frames the bounding sphere."""
+    """Compute a deterministic orbit radius that frames the bounding sphere.
+
+    ``fov_deg`` is treated as horizontal FOV. When ``aspect_ratio`` (display
+    ``width * pixel_aspect / height``) is greater than ``1.0``, vertical FOV is
+    narrower and is used for framing so corners stay inside the frame.
+    """
     _center, half_diag = _bbox_center_and_radius(bbox_min, bbox_max)
     if half_diag <= 0.0:
         return MIN_AUTO_RADIUS
-    half_fov_rad = math.radians(max(1.0, min(179.0, float(fov_deg))) * 0.5)
-    distance = (half_diag / math.sin(half_fov_rad)) * AUTO_RADIUS_MARGIN
+    if not _is_finite_number(fov_deg) or not (0.0 < float(fov_deg) < 180.0):
+        raise ValueError("fov_deg must be a finite number strictly between 0 and 180")
+    half_hfov_rad = math.radians(float(fov_deg) * 0.5)
+    limiting_half_fov_rad = half_hfov_rad
+    if aspect_ratio is not None and _is_finite_number(aspect_ratio):
+        aspect = float(aspect_ratio)
+        if aspect > 1.0:
+            limiting_half_fov_rad = min(half_hfov_rad, math.atan(math.tan(half_hfov_rad) / aspect))
+    distance = (half_diag / math.sin(limiting_half_fov_rad)) * AUTO_RADIUS_MARGIN
     return max(distance, MIN_AUTO_RADIUS)
 
 
@@ -256,17 +297,40 @@ def _create_orbit_camera(
 
     target, target_warnings = _construct_runtime_object(runtime, ("Targetobject", "TargetObject"))
     warnings.extend(target_warnings)
-    if target is not None:
-        _set_name(target, "{}.Target".format(name))
-        _set_node_position(target, _point3(runtime, target_position))
-        _set_optional_attr(camera, "target", target)
-    else:
-        _set_optional_attr(camera, "target_position", [float(v) for v in target_position])
+    if target is None:
+        _delete_node(runtime, camera)
+        warnings.append("Could not construct temporary turntable target object to aim orbit camera")
+        return None, None, warnings
+    _set_name(target, "{}.Target".format(name))
+    _set_node_position(target, _point3(runtime, target_position))
+    _set_optional_attr(camera, "target", target)
 
     _append_scene_object(runtime, camera)
-    if target is not None:
-        _append_scene_object(runtime, target)
+    _append_scene_object(runtime, target)
     return camera, target, warnings
+
+
+def _snapshot_viewport_camera(viewport: Any) -> Any:
+    """Read the current viewport camera, distinguishing ``None`` from unavailable."""
+    if viewport is None:
+        return _UNSET
+    getter = getattr(viewport, "getCamera", None)
+    if callable(getter):
+        try:
+            cam = getter()
+            if cam is not None:
+                return cam
+            # Fall back to .camera if present and non-None, otherwise preserve known None.
+            cam_attr = getattr(viewport, "camera", _UNSET)
+            if cam_attr is not _UNSET and not callable(cam_attr) and cam_attr is not None:
+                return cam_attr
+            return None
+        except Exception:  # noqa: BLE001 - fall back to attribute readback.
+            pass
+    cam_attr = getattr(viewport, "camera", _UNSET)
+    if cam_attr is not _UNSET and not callable(cam_attr):
+        return cam_attr
+    return _UNSET
 
 
 def _restore_camera_state(
@@ -276,20 +340,32 @@ def _restore_camera_state(
     previous_viewport_camera: Any,
 ) -> Tuple[Optional[bool], List[str]]:
     warnings = []  # type: List[str]
-    if previous_camera is None and previous_viewport_camera is None:
+    if previous_camera is _UNSET and previous_viewport_camera is _UNSET:
         return None, warnings
 
     restored = True
-    if previous_camera is not None:
-        row = apply_runtime_setting(runtime, "activeCamera", previous_camera, label="active_camera", compare=_same_node)
-        if row["status"] == "rejected":
-            restored = False
-            warnings.append("Could not restore activeCamera: {}".format(row.get("error")))
-        elif row["status"] == "unverified":
-            warnings.append("Could not verify activeCamera restoration")
+    if previous_camera is not _UNSET:
+        if previous_camera is None:
+            try:
+                setattr(runtime, "activeCamera", None)
+                if getattr(runtime, "activeCamera", _UNSET) is not None:
+                    restored = False
+                    warnings.append("Could not clear activeCamera back to None")
+            except Exception as exc:  # noqa: BLE001
+                restored = False
+                warnings.append("Could not restore activeCamera to None: {}".format(exc))
+        else:
+            row = apply_runtime_setting(
+                runtime, "activeCamera", previous_camera, label="active_camera", compare=_same_node
+            )
+            if row["status"] == "rejected":
+                restored = False
+                warnings.append("Could not restore activeCamera: {}".format(row.get("error")))
+            elif row["status"] == "unverified":
+                warnings.append("Could not verify activeCamera restoration")
 
     viewport = getattr(runtime, "viewport", None)
-    if viewport is not None and previous_viewport_camera is not None:
+    if viewport is not None and previous_viewport_camera is not _UNSET:
         setter = getattr(viewport, "setCamera", None)
         if callable(setter):
             try:
@@ -457,10 +533,16 @@ def render_turntable(
 
     center, _half_diag = _bbox_center_and_radius(bounds["min"], bounds["max"])
     effective_fov = float(fov_deg) if fov_deg is not None else DEFAULT_FRAMING_FOV_DEG
+    aspect_ratio = _resolve_output_aspect_ratio(runtime, width, height)
     resolved_radius = (
         float(radius)
         if radius is not None
-        else compute_auto_radius(bounds["min"], bounds["max"], fov_deg=effective_fov)
+        else compute_auto_radius(
+            bounds["min"],
+            bounds["max"],
+            fov_deg=effective_fov,
+            aspect_ratio=aspect_ratio,
+        )
     )
     poses = compute_turntable_orbit_poses(
         center,
@@ -479,9 +561,9 @@ def render_turntable(
             )
         )
 
-    previous_camera = getattr(runtime, "activeCamera", None)
+    previous_camera = getattr(runtime, "activeCamera", _UNSET)
     viewport = getattr(runtime, "viewport", None)
-    previous_viewport_camera = getattr(viewport, "camera", None) if viewport is not None else None
+    previous_viewport_camera = _snapshot_viewport_camera(viewport)
 
     orbit_camera = None
     orbit_target = None
@@ -496,97 +578,124 @@ def render_turntable(
             res_result = set_resolution(runtime, width, height)
             if not res_result.get("success"):
                 render_failure = res_result
-                return render_failure
 
-        orbit_camera, orbit_target, create_warnings = _create_orbit_camera(
-            runtime,
-            name=cam_prefix,
-            position=poses[0]["position"],
-            target_position=center,
-            fov_deg=float(fov_deg) if fov_deg is not None else None,
-        )
-        warnings.extend(create_warnings)
-        if orbit_camera is None:
-            render_failure = render_error(
-                "Could not construct temporary turntable camera",
-                warnings=warnings,
+        if render_failure is None:
+            orbit_camera, orbit_target, create_warnings = _create_orbit_camera(
+                runtime,
+                name=cam_prefix,
+                position=poses[0]["position"],
+                target_position=center,
+                fov_deg=float(fov_deg) if fov_deg is not None else None,
             )
-            return render_failure
+            warnings.extend(create_warnings)
+            if orbit_camera is None:
+                render_failure = render_error(
+                    "Could not construct temporary turntable camera or target object",
+                    warnings=warnings,
+                )
 
-        cam_row = apply_runtime_setting(runtime, "activeCamera", orbit_camera, label="camera", compare=_same_node)
-        if cam_row["status"] == "rejected":
-            render_failure = render_error(
-                "Could not activate temporary turntable camera",
-                error=cam_row.get("error"),
-                warnings=warnings,
-            )
-            return render_failure
-        if cam_row["status"] == "unverified":
-            warnings.append("Could not verify activeCamera assignment for temporary turntable camera")
+        if render_failure is None:
+            cam_row = apply_runtime_setting(runtime, "activeCamera", orbit_camera, label="camera", compare=_same_node)
+            if cam_row["status"] == "rejected":
+                render_failure = render_error(
+                    "Could not activate temporary turntable camera",
+                    error=cam_row.get("error"),
+                    warnings=warnings,
+                )
+            elif cam_row["status"] == "unverified":
+                warnings.append("Could not verify activeCamera assignment for temporary turntable camera")
 
-        if viewport is not None:
-            setter = getattr(viewport, "setCamera", None)
-            if callable(setter):
+        if render_failure is None:
+            if viewport is not None:
+                setter = getattr(viewport, "setCamera", None)
+                if callable(setter):
+                    try:
+                        setter(orbit_camera)
+                    except Exception as exc:  # noqa: BLE001
+                        warnings.append("Could not update viewport camera via setCamera: {}".format(exc))
                 try:
-                    setter(orbit_camera)
+                    viewport.camera = orbit_camera
                 except Exception as exc:  # noqa: BLE001
-                    warnings.append("Could not update viewport camera via setCamera: {}".format(exc))
-            try:
-                viewport.camera = orbit_camera
-            except Exception as exc:  # noqa: BLE001
-                warnings.append("Could not assign viewport.camera: {}".format(exc))
+                    warnings.append("Could not assign viewport.camera: {}".format(exc))
 
-        for pose, frame_path in zip(poses, planned_paths):
-            _set_node_position(orbit_camera, _point3(runtime, pose["position"]))
-            if orbit_target is not None:
-                _set_node_position(orbit_target, _point3(runtime, pose["target"]))
-            else:
-                _set_optional_attr(orbit_camera, "target_position", list(pose["target"]))
+            for pose, frame_path in zip(poses, planned_paths):
+                _set_node_position(orbit_camera, _point3(runtime, pose["position"]))
+                if orbit_target is not None:
+                    _set_node_position(orbit_target, _point3(runtime, pose["target"]))
 
-            out_result = set_render_output(runtime, output_path=str(frame_path), save_file=True)
-            if not out_result.get("success"):
-                render_failure = out_result
-                break
+                temp_path = _atomic_capture_target(frame_path)
+                try:
+                    out_result = set_render_output(runtime, output_path=str(temp_path), save_file=True)
+                    if not out_result.get("success"):
+                        render_failure = out_result
+                        break
 
-            try:
-                raw_result = _invoke_render(renderer, frame_path, orbit_camera)
-            except Exception as exc:  # noqa: BLE001
-                render_failure = render_error(
-                    "Turntable render failed on frame {}".format(pose["index"]),
-                    frame_index=pose["index"],
-                    artifact=artifact_info(frame_path),
-                    exception_type=type(exc).__name__,
-                    error=str(exc),
-                    completed_frames=len(frames),
-                    output_paths=list(output_paths),
-                )
-                break
+                    try:
+                        raw_result = _invoke_render(renderer, temp_path, orbit_camera)
+                    except Exception as exc:  # noqa: BLE001
+                        render_failure = render_error(
+                            "Turntable render failed on frame {}".format(pose["index"]),
+                            frame_index=pose["index"],
+                            artifact=artifact_info(frame_path),
+                            exception_type=type(exc).__name__,
+                            error=str(exc),
+                            completed_frames=len(frames),
+                            output_paths=list(output_paths),
+                        )
+                        break
 
-            if raw_result is False:
-                render_failure = render_error(
-                    "Turntable render did not complete on frame {}".format(pose["index"]),
-                    frame_index=pose["index"],
-                    artifact=artifact_info(frame_path),
-                    completed_frames=len(frames),
-                    output_paths=list(output_paths),
-                )
-                break
-            if not frame_path.exists():
-                render_failure = render_error(
-                    "Turntable render did not produce an output file on frame {}".format(pose["index"]),
-                    frame_index=pose["index"],
-                    artifact=artifact_info(frame_path),
-                    completed_frames=len(frames),
-                    output_paths=list(output_paths),
-                )
-                break
+                    if raw_result is False:
+                        render_failure = render_error(
+                            "Turntable render did not complete on frame {}".format(pose["index"]),
+                            frame_index=pose["index"],
+                            artifact=artifact_info(frame_path),
+                            completed_frames=len(frames),
+                            output_paths=list(output_paths),
+                        )
+                        break
+                    if not temp_path.is_file():
+                        render_failure = render_error(
+                            "Turntable render did not produce an output file on frame {}".format(pose["index"]),
+                            frame_index=pose["index"],
+                            artifact=artifact_info(frame_path),
+                            completed_frames=len(frames),
+                            output_paths=list(output_paths),
+                        )
+                        break
+                    if temp_path.stat().st_size <= 0:
+                        render_failure = render_error(
+                            "Turntable render produced an empty output file on frame {}".format(pose["index"]),
+                            frame_index=pose["index"],
+                            artifact=artifact_info(frame_path),
+                            size_bytes=0,
+                            completed_frames=len(frames),
+                            output_paths=list(output_paths),
+                        )
+                        break
+                    os.replace(temp_path, frame_path)
+                finally:
+                    if temp_path.exists():
+                        try:
+                            temp_path.unlink()
+                        except OSError:
+                            pass
 
-            art = artifact_info(frame_path)
-            frame_entry = dict(pose)
-            frame_entry["output_path"] = str(frame_path)
-            frame_entry["artifact"] = art
-            frames.append(frame_entry)
-            output_paths.append(str(frame_path))
+                if not frame_path.is_file() or frame_path.stat().st_size <= 0:
+                    render_failure = render_error(
+                        "Turntable render artifact verification failed on frame {}".format(pose["index"]),
+                        frame_index=pose["index"],
+                        artifact=artifact_info(frame_path),
+                        completed_frames=len(frames),
+                        output_paths=list(output_paths),
+                    )
+                    break
+
+                art = artifact_info(frame_path)
+                frame_entry = dict(pose)
+                frame_entry["output_path"] = str(frame_path)
+                frame_entry["artifact"] = art
+                frames.append(frame_entry)
+                output_paths.append(str(frame_path))
     finally:
         active_camera_restored, restore_warnings = _restore_camera_state(
             runtime,

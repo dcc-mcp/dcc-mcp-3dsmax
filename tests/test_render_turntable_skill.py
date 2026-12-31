@@ -390,3 +390,152 @@ def test_render_turntable_main_entrypoint_with_mock_pymxs(tmp_path, monkeypatch)
     assert res["success"] is True
     assert res["data"]["frame_count"] == 2
     assert res["data"]["view_transform"] == "ACES 1.0 SDR-video"
+
+
+def test_compute_auto_radius_preserves_narrow_fov_and_vertical_aspect():
+    action = _load_action()
+    r_narrow = action.compute_auto_radius([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0], fov_deg=0.1)
+    r_one = action.compute_auto_radius([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0], fov_deg=1.0)
+    assert r_narrow > r_one * 9.0
+
+    r_square = action.compute_auto_radius([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0], fov_deg=45.0, aspect_ratio=1.0)
+    r_wide = action.compute_auto_radius([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0], fov_deg=45.0, aspect_ratio=1920.0 / 1080.0)
+    assert r_wide > r_square
+    # Verify near corner vertical projection stays inside half-vertical tangent.
+    half_hfov = math.radians(45.0 * 0.5)
+    v_limit = math.tan(half_hfov) / (1920.0 / 1080.0)
+    corner_slope = 5.0 / (r_wide - 5.0)
+    assert corner_slope < v_limit
+
+
+def test_render_turntable_fails_cleanly_when_target_object_unavailable(tmp_path):
+    action = _load_action()
+    runtime = _FakeRuntime(with_color_mgr=True)
+    runtime.Targetobject = None
+
+    res = action.render_turntable(
+        runtime,
+        str(tmp_path),
+        target_name="hero_mesh",
+        frame_count=2,
+        byref=_fake_byref,
+    )
+    assert res["success"] is False
+    data = res["data"]
+    assert data["active_camera_restored"] is True
+    assert data["camera_cleaned_up"] is None
+    assert "view_transform" in data
+    assert not runtime.render_calls
+    assert len(runtime.objects) == 2
+    assert len(runtime.deleted_nodes) == 1  # temporary camera deleted
+
+
+def test_render_turntable_restores_known_none_camera_even_when_keep_camera(tmp_path):
+    action = _load_action()
+    runtime = _FakeRuntime(with_color_mgr=True)
+    runtime.activeCamera = None
+    runtime.viewport.camera = None
+
+    res = action.render_turntable(
+        runtime,
+        str(tmp_path),
+        target_name="hero_mesh",
+        frame_count=2,
+        keep_camera=True,
+        byref=_fake_byref,
+    )
+    assert res["success"] is True
+    assert res["data"]["active_camera_restored"] is True
+    assert runtime.activeCamera is None
+    assert runtime.viewport.camera is None
+
+
+def test_render_turntable_snapshots_viewport_via_get_camera(tmp_path):
+    action = _load_action()
+    runtime = _FakeRuntime(with_color_mgr=True)
+
+    class _GetOnlyViewport:
+        def __init__(self, cam):
+            self._cam = cam
+
+        def getCamera(self):  # noqa: N802
+            return self._cam
+
+        def setCamera(self, cam):  # noqa: N802
+            self._cam = cam
+
+    runtime.viewport = _GetOnlyViewport(runtime.orig_camera)
+    res = action.render_turntable(
+        runtime,
+        str(tmp_path),
+        target_name="hero_mesh",
+        frame_count=2,
+        byref=_fake_byref,
+    )
+    assert res["success"] is True
+    assert res["data"]["active_camera_restored"] is True
+    assert runtime.viewport.getCamera() is runtime.orig_camera
+
+
+def test_render_turntable_early_camera_failure_includes_lifecycle_fields(tmp_path):
+    action = _load_action()
+    runtime = _FakeRuntime(with_color_mgr=True)
+    runtime.Targetcamera = None
+
+    res = action.render_turntable(
+        runtime,
+        str(tmp_path),
+        target_name="hero_mesh",
+        frame_count=2,
+        byref=_fake_byref,
+    )
+    assert res["success"] is False
+    data = res["data"]
+    assert data["active_camera_restored"] is True
+    assert data["camera_kept"] is False
+    assert data["camera_cleaned_up"] is None
+    assert data["view_transform"] == "ACES 1.0 SDR-video"
+    assert data["color_management_status"] == "verified"
+
+
+def test_render_turntable_overwrite_preserves_existing_file_on_skipped_or_empty_write(tmp_path):
+    action = _load_action()
+    runtime = _FakeRuntime(with_color_mgr=True)
+    existing = tmp_path / "turntable_0000.png"
+    existing.write_bytes(b"OLD")
+    runtime.skip_write_on_frame = 0
+
+    res = action.render_turntable(
+        runtime,
+        str(tmp_path),
+        target_name="hero_mesh",
+        frame_count=2,
+        overwrite=True,
+        byref=_fake_byref,
+    )
+    assert res["success"] is False
+    assert existing.read_bytes() == b"OLD"
+    assert res["data"]["active_camera_restored"] is True
+    assert res["data"]["camera_cleaned_up"] is True
+
+    # Also reject a 0-byte file created by the renderer.
+    runtime2 = _FakeRuntime(with_color_mgr=True)
+
+    def _write_empty(*, outputfile, camera=None, vfb=True):
+        Path(outputfile).write_bytes(b"")
+        return True
+
+    runtime2.render = _write_empty
+    res2 = action.render_turntable(
+        runtime2,
+        str(tmp_path),
+        target_name="hero_mesh",
+        frame_count=2,
+        overwrite=True,
+        byref=_fake_byref,
+    )
+    assert res2["success"] is False
+    assert "empty" in res2["message"].lower()
+    assert existing.read_bytes() == b"OLD"
+    assert res2["data"]["active_camera_restored"] is True
+    assert res2["data"]["camera_cleaned_up"] is True
